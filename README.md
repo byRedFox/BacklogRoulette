@@ -56,7 +56,7 @@
 
 After a spin, Backlog Roulette opens the game page. Watch the trailer, open your notes, or launch or install the game from there.
 
-![Serious Sam 3: BFE game page with a trailer and game controls](docs/screenshots/game-page.png)
+![Banishers: Ghosts of New Eden game page with a trailer and game controls](docs/screenshots/game-page.png)
 
 ### Collections
 
