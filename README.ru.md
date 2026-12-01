@@ -21,7 +21,7 @@
   <a href="#что-нового-в-272">Что нового</a>
 </p>
 
-![Рулетка Backlog Roulette с обложками игр Steam](docs/screenshots/roulette.png)
+![Рулетка Backlog Roulette с обложками игр Steam](docs/screenshots/roulette-banishers.png)
 
 ## Ваша коллекция
 
@@ -56,7 +56,7 @@
 
 После прокрутки открывается страница выпавшей игры. Здесь можно посмотреть трейлер, открыть заметки или перейти к запуску либо установке игры.
 
-![Страница Banishers: Ghosts of New Eden с трейлером и кнопками управления](docs/screenshots/game-page.png)
+![Страница Banishers: Ghosts of New Eden с трейлером и кнопками управления](docs/screenshots/game-page-banishers.png)
 
 ### Коллекции
 

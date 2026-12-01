@@ -21,7 +21,7 @@
   <a href="#whats-new-in-272">What's new</a>
 </p>
 
-![Backlog Roulette showing a reel of Steam game covers](docs/screenshots/roulette.png)
+![Backlog Roulette showing a reel of Steam game covers](docs/screenshots/roulette-banishers.png)
 
 ## Your collection
 
@@ -56,7 +56,7 @@
 
 After a spin, Backlog Roulette opens the game page. Watch the trailer, open your notes, or launch or install the game from there.
 
-![Banishers: Ghosts of New Eden game page with a trailer and game controls](docs/screenshots/game-page.png)
+![Banishers: Ghosts of New Eden game page with a trailer and game controls](docs/screenshots/game-page-banishers.png)
 
 ### Collections
 
