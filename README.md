@@ -14,6 +14,8 @@
 </p>
 
 <p align="center">
+  <a href="https://byredfox.github.io/BacklogRoulette/"><strong>Project website</strong></a>
+  ·
   <a href="https://github.com/byRedFox/BacklogRoulette/releases/latest"><strong>Download for Windows</strong></a>
   ·
   <a href="#quick-start">Quick start</a>
