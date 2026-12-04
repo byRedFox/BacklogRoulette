@@ -154,6 +154,8 @@ The build includes CTranslate2 and SentencePiece for local translation, which in
 - The interface uses [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets).
 - Local translation uses a separately downloaded [Argos Translate](https://github.com/argosopentech/argos-translate) model (MIT / CC0), [CTranslate2](https://github.com/OpenNMT/CTranslate2) (MIT), and [SentencePiece](https://github.com/google/sentencepiece) (Apache 2.0).
 
+- Development assistance: **Dia**, the AI assistant built into the [Dia browser](https://www.diabrowser.com) by The Browser Company. Dia helped write and debug code, prepare releases, and keep the documentation up to date. The author tested every change, made every commit, and decided what went into the app.
+
 ## Version history
 
 See [GitHub Releases](https://github.com/byRedFox/BacklogRoulette/releases) for release downloads and the [Russian changelog](README.ru.md#история-версий) for detailed notes on versions 2.0 through 2.7.2.

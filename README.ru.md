@@ -153,6 +153,8 @@ python MySteamRandomApp.py
 - Интерфейс построен на [PySide6-Fluent-Widgets](https://github.com/zhiyiYo/PyQt-Fluent-Widgets).
 - Перевод на ПК: модель [Argos Translate](https://github.com/argosopentech/argos-translate) (MIT / CC0), движок [CTranslate2](https://github.com/OpenNMT/CTranslate2) (MIT) и [SentencePiece](https://github.com/google/sentencepiece) (Apache 2.0). Модель скачивается отдельно, в репозиторий и `.exe` не входит.
 
+- Помощь в разработке: **Dia** — ИИ-ассистент, встроенный в [браузер Dia](https://www.diabrowser.com) от The Browser Company. Dia помогал писать и отлаживать код, готовить релизы и вести документацию. Каждое изменение проверял, коммитил и принимал в программу автор.
+
 ## История версий
 
 <details>
