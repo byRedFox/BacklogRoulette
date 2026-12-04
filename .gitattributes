@@ -1,0 +1,28 @@
+# Окончания строк: в репозитории — LF, на диске git сам выбирает удобные для системы. Так файлы не считаются
+# «изменёнными», если у них поменялись только окончания строк (CRLF/LF).
+* text=auto
+
+# Скрипты Windows — всегда CRLF, скрипты Linux/macOS (gradlew) — всегда LF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+gradlew text eol=lf
+
+# Двоичные файлы — без всяких преобразований
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.wav binary
+*.mp3 binary
+*.ogg binary
+*.exe binary
+*.dll binary
+*.jar binary
+*.apk binary
+*.keystore binary
+*.jks binary
+*.xlsx binary
