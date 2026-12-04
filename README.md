@@ -20,7 +20,7 @@
   ·
   <a href="#quick-start">Quick start</a>
   ·
-  <a href="#whats-new-in-272">What's new</a>
+  <a href="#whats-new-in-280">What's new</a>
 </p>
 
 ![Backlog Roulette showing a reel of Steam game covers](docs/screenshots/roulette-banishers.png)
@@ -66,12 +66,15 @@ Make a collection from games in different sections and select **Spin this collec
 
 ![An open collection of games the player would like to revisit](docs/screenshots/collection.png)
 
-## What's new in 2.7.2
+## What's new in 2.8.0
 
-- **My Notes** is now **Notes and Screenshots** on the game page and in the notes window.
-- **Delete Screenshots** removes every screenshot in the selected entry and its corresponding file while keeping the note text. Select the button again to confirm.
-- In the full-screen viewer, press **Del** to confirm deletion of the current screenshot. The viewer then opens the next screenshot or closes when none are left. Deletion is limited to PNG files in the app's `screenshots` folder.
-- Completed Xbox games display the disabled **Completed** button with a trophy again.
+- **Steam Families** works again. Games shared by your family show up in the list again after import or sync. Backlog Roulette asks Steam for them on the store's family management page in the built-in browser and doesn't read your sign-in cookies.
+- Steam games can be marked **Completed** too, from the game page or from the context menu in the list.
+- When you mark a game as completed in any section, choose **Today** or pick a date in the calendar.
+- **Spin this collection** now includes completed games. The main reel still skips them. Importing with **Replace my list** keeps completion marks.
+- Xbox games can get their description and screenshots from the Microsoft Store. Search by name or paste the game's xbox.com link. Microsoft Store videos aren't shown.
+- Link an Xbox game from the Microsoft Store to Steam to add the trailer, player reviews, Metacritic score, and press reviews from Steam. The description, screenshots, cover, and artwork stay as they are.
+- A screenshot you delete from the `screenshots` folder outside the app disappears from **Notes and Screenshots** right away, even with the window open, without a placeholder.
 
 ## Keys and settings
 
@@ -111,7 +114,7 @@ The build includes CTranslate2 and SentencePiece for local translation, which in
 - Enter your Steam password and Steam Guard codes on Steam's own website, either in your regular browser or in the built-in browser for store sign-in. Backlog Roulette doesn't read or store them. You can also scan the store sign-in QR code with the Steam mobile app.
 - Backlog Roulette verifies Steam sign-in with a separate request to Steam. The sign-in response returns to the loopback address `127.0.0.1`.
 - API keys are encrypted with Windows DPAPI. Copying `settings.json` to another computer does not make the keys usable there.
-- The temporary Steam store token used for Steam Families checks stays in memory during import. It is not written to logs or files.
+- Steam Families checks run inside the Steam store page in the built-in browser. The app doesn't read sign-in cookies or tokens, and doesn't write page content to logs or files.
 - Logs mask keys and tokens with `***` and show only the last four digits of the Steam ID.
 - From the Steam client files, the app reads the public profile display name and skips the account login name.
 - The built-in browser forwards Steam commands for installation, launch, and opening store pages. At checkout, it points you to the Steam client or your regular browser.
@@ -153,4 +156,4 @@ The build includes CTranslate2 and SentencePiece for local translation, which in
 
 ## Version history
 
-See [GitHub Releases](https://github.com/byRedFox/BacklogRoulette/releases) for release downloads and the [Russian changelog](README.ru.md#история-версий) for detailed notes on versions 2.0 through 2.7.1.
+See [GitHub Releases](https://github.com/byRedFox/BacklogRoulette/releases) for release downloads and the [Russian changelog](README.ru.md#история-версий) for detailed notes on versions 2.0 through 2.7.2.

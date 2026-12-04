@@ -64,6 +64,8 @@
 | `.gitattributes` | Окончания строк (с 2.8.0): в репозитории LF, `.bat`/`.ps1` — CRLF, картинки и exe — двоичные |
 | `requirements.txt` | PySide6, Fluent-Widgets, pillow, requests, ctranslate2, sentencepiece, pysdl2, pysdl2-dll, openpyxl |
 | `RELEASING.md` | Порядок выпуска |
+| `README.md` / `README.ru.md` | Описание на английском и русском (оформлено отдельно, с 04.12.2026); подробная история версий — в `README.ru.md` |
+| `docs/` | Лендинг проекта на GitHub Pages (byredfox.github.io/BacklogRoulette): `index.html`, скриншоты, демо рулетки |
 
 Полезное в коде:
 - `Worker` — фоновая задача с сигналами `finished`/`failed`; сигналы QObject из Python-потоков Qt сам ставит
@@ -93,7 +95,7 @@
 
 ## История версий (кратко)
 
-Подробно — в `README.md`, разделы «Что нового».
+Подробно — в `README.ru.md`, «Что нового» и «История версий».
 
 - **2.0** — полная переработка: PySide6 + Fluent, барабан с обложками, импорт из Steam Web API с коллекциями
   и семейной библиотекой, `games.json`, логика в `core.py`.

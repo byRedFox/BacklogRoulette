@@ -23,7 +23,7 @@ gh auth status
 
 ## Порядок выпуска (вместо X.Y.Z — номер версии)
 
-1. **Версия** — в `__version__` (`MySteamRandomApp.py`) и в `version_info.txt` (filevers, prodvers и строки версии). «Что нового» — в `README.md`.
+1. **Версия** — в `__version__` (`MySteamRandomApp.py`) и в `version_info.txt` (filevers, prodvers и строки версии). «Что нового» — в `README.md` (английский) и `README.ru.md` (русский): новый раздел вместо прежнего, ссылка «What's new» / «Что нового» в шапке — на него, прежний раздел — в «Историю версий» `README.ru.md` (под спойлер, сверху) и номер в строке «Version history» `README.md`. Оформление README и лендинг `docs/` не меняем.
 
 2. **Коммит и ветки**
    ```powershell
