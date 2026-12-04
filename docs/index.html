@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Backlog Roulette</title>
+<style>
+:root{color-scheme:dark;--bg:#0e1015;--panel:#181c24;--line:#ffffff20;--muted:#aab5c5;--ink:#f4f7fb;--accent:#51e6f4}
+*{box-sizing:border-box}[hidden]{display:none!important} body{margin:0;background:radial-gradient(ellipse at 82% 15%,#16303c 0,transparent 45rem),var(--bg);color:var(--ink);font:16px/1.6 "Segoe UI",system-ui,sans-serif}
+a{color:inherit;text-decoration:none}button{font:inherit;color:inherit;cursor:pointer} :focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.wrap{width:min(1200px,calc(100% - 48px));margin:auto}header{border-bottom:1px solid var(--line);background:#12151bd9}nav{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:70px}nav img{width:32px;height:32px;border-radius:8px}.brand,.links{display:flex;align-items:center;gap:14px}.brand{font-weight:650}.links a,footer a{color:var(--muted)}.locale button{background:transparent;border:0;padding:6px;color:var(--muted)}.locale button[aria-pressed=true]{color:var(--accent)}
+.hero{display:grid;grid-template-columns:0.85fr 1.35fr;gap:42px;align-items:center;padding:76px 0 70px}.hero h1{font-size:clamp(2.8rem,5.1vw,5.1rem);letter-spacing:-.06em;line-height:1.04;margin:0 0 22px}.hero p,.desc p{color:var(--muted);max-width:42ch;margin:0 0 24px}.actions{display:flex;gap:10px;flex-wrap:wrap}.button{display:inline-flex;padding:10px 16px;border:1px solid var(--line);border-radius:8px;background:#ffffff0b;font-weight:600}.primary{background:var(--accent);color:#082024;border-color:transparent}.shot{width:100%;display:block;border:1px solid var(--line);border-radius:13px}.hero .shot{box-shadow:0 26px 65px #0008}
+section{padding:0 0 66px}h2{font-size:clamp(1.7rem,3vw,2.4rem);letter-spacing:-.035em;margin:0 0 18px}.tabs{display:flex;overflow:auto;gap:4px;border:1px solid var(--line);padding:5px;border-radius:10px;background:#151921;margin-bottom:16px}.tabs button{border:0;border-radius:6px;background:transparent;padding:9px 13px;white-space:nowrap;color:var(--muted)}.tabs button[aria-selected=true]{background:#263641;color:var(--accent)}
+.panel{display:grid;grid-template-columns:.75fr 1.25fr;align-items:center;gap:28px;padding:24px;border:1px solid var(--line);border-radius:14px;background:#191e27c9}.desc h3{margin:0 0 8px;font-size:1.5rem}.desc p{margin-bottom:0}.placeholder{min-height:240px;display:grid;place-items:center;text-align:center;padding:24px;border:1px dashed #88bdca66;border-radius:12px;color:var(--muted);background:repeating-linear-gradient(135deg,#ffffff02 0 10px,#ffffff05 10px 11px)}.placeholder[hidden]{display:none}
+footer{padding:22px 0;border-top:1px solid var(--line)}.foot{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+@media(max-width:850px){.hero,.panel{grid-template-columns:1fr}.hero{padding:48px 0;gap:30px}.panel{gap:16px}}@media(max-width:480px){.wrap{width:calc(100% - 28px)}.links>a{display:none}.panel{padding:14px}.placeholder{min-height:160px}}
+
+.hero video{aspect-ratio:1918/1024;object-fit:contain;background:#10131a;box-shadow:0 26px 65px #0008}
+.tabs{position:relative;padding-bottom:7px}.tab-indicator{position:absolute;left:0;bottom:2px;height:2px;background:var(--accent);border-radius:3px;pointer-events:none;transition:transform .23s ease,width .23s ease}
+@media(prefers-reduced-motion:reduce){.tab-indicator{transition:none}}
+
+body{overflow-x:clip}
+.hero{isolation:isolate;position:relative;display:flex;align-items:center;min-height:clamp(490px,64vw,680px);margin-inline:calc((100% - 100vw)/2);padding:75px max(24px,calc((100vw - 1200px)/2)) 135px}
+.hero-copy{position:relative;z-index:2;max-width:530px}
+.hero video{position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;box-shadow:none;object-fit:cover;object-position:center}
+.hero::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:linear-gradient(0deg,#0e1015 0%,#0e10158c 17%,transparent 42%),linear-gradient(90deg,#0e1015f5 0%,#0e1015cf 28%,#0e101544 66%,#0e101526)}
+body{background:var(--bg)}
+#tour{position:relative;margin-top:-22px;scroll-margin-top:24px}
+.video-toggle{position:absolute;z-index:2;right:max(24px,calc((100vw - 1200px)/2));bottom:48px;border:1px solid #ffffff55;border-radius:8px;background:#111720dc;padding:6px 12px;font-size:.875rem}
+html{scroll-behavior:smooth}
+@media(max-width:650px){.hero{align-items:flex-end;min-height:560px;padding:170px 20px 115px}.hero::after{background:linear-gradient(0deg,#0e1015 0%,#0e1015e8 28%,#0e1015b0 60%,#0e101511)}.hero video{object-position:55% center}.video-toggle{right:20px;bottom:40px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+
+header{position:absolute;inset:0 0 auto;z-index:4;border:0;background:transparent}
+header nav{min-height:76px}
+.locale{padding:1px 9px;border:1px solid #ffffff24;border-radius:999px;background:#141e2e77;backdrop-filter:blur(14px);white-space:nowrap}
+.hero{padding-top:120px;min-height:clamp(580px,68vw,740px)}
+.hero::after{background:linear-gradient(180deg,#0e1015e8,transparent 29%),linear-gradient(0deg,#0e1015 0%,#0e1015bb 15%,transparent 43%),linear-gradient(90deg,#0e1015f5,#0e1015bd 32%,#0e101524 76%)}
+.hero .button:not(.primary),.video-toggle{background:#1d26387a;backdrop-filter:blur(14px)}
+#tour{isolation:isolate;margin-top:-14px;padding-bottom:86px}
+#tour::before{content:"";position:absolute;z-index:-1;inset:-55px -22px 0;pointer-events:none;background:radial-gradient(ellipse at 82% 50%,#28456b66,transparent 62%),radial-gradient(ellipse at 16% 42%,#17576c4a,transparent 55%)}
+#tour h2{font-size:clamp(2rem,4vw,3.55rem);line-height:1.12;margin-bottom:26px}
+.tour-shell{display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px;padding:12px;border:1px solid #b5dfff29;border-radius:24px;background:linear-gradient(145deg,#d5ecff16,#8cabd409 65%);backdrop-filter:blur(22px);box-shadow:inset 0 1px #e2f5ff1c,0 20px 70px #0005}
+.tabs{align-self:start;flex-direction:column;gap:4px;margin:0;padding:7px;min-width:0;background:#0a13244a;border-color:#c4e5ff19;border-radius:16px}
+.tabs button{text-align:left;border-radius:10px;padding:9px 13px;transition:background .22s,color .22s}
+.tabs button:hover{background:#d9eeff14;color:var(--ink)}
+.tabs button[aria-selected=true]{background:linear-gradient(110deg,#5fe9f229,#86b1ff1c);box-shadow:inset 0 0 0 1px #abedff30;color:#b9f8ff}
+.tab-indicator{display:none}
+.panel{min-width:0;align-content:start;grid-template-columns:minmax(0,1fr);gap:18px;padding:clamp(16px,2.4vw,30px);border-color:#c4e5ff21;border-radius:16px;background:linear-gradient(150deg,#1d2c436e,#111c2c50)}
+.desc h3{font-size:clamp(1.45rem,2.6vw,2.15rem);line-height:1.18}
+.desc p{max-width:65ch;color:#bac9d9}
+.panel .shot,.placeholder{aspect-ratio:1.87;width:100%;border-radius:14px}
+.placeholder{min-height:0;border-color:#a6d9fc45;background:radial-gradient(ellipse at 55% 20%,#567ba333,transparent 72%),repeating-linear-gradient(135deg,#a5daff03 0 13px,#a5daff09 13px 14px)}
+@media(max-width:780px){
+ .tour-shell{grid-template-columns:minmax(0,1fr);border-radius:19px}
+ .tabs{flex-direction:row;padding-bottom:9px}
+ .tab-indicator{display:block}
+}
+@media(max-width:650px){
+ .hero{min-height:590px;padding:175px 20px 110px}
+ .hero::after{background:linear-gradient(180deg,#0e1015d9,transparent 40%),linear-gradient(0deg,#0e1015 0%,#0e1015e8 27%,#0e10157a 66%,transparent)}
+ #tour::before{inset:-30px 0 0}
+ .tour-shell{padding:8px;gap:8px}
+}
+@media(prefers-reduced-motion:reduce){.tabs button{transition:none}}
+
+/* Fade the footage itself into the page canvas on both edges. */
+.hero video{
+ mask-image:linear-gradient(to bottom,transparent 0%,#000 19%,#000 60%,transparent 100%);
+}
+.hero::after{background:linear-gradient(90deg,#0e1015ee 0%,#0e1015ac 34%,#0e101524 76%);}
+.hero{min-height:clamp(580px,66vw,735px)}
+#tour{margin-top:-10px}
+#tour::before{content:none}
+#tour h2{margin-bottom:20px}
+.tour-shell{display:block;padding:0;border:0;border-radius:0;background:none;backdrop-filter:none;box-shadow:none}
+.tabs{
+ flex-direction:row;gap:7px;overflow-x:auto;margin:0 0 34px;padding:4px;
+ border:0;border-radius:0;background:transparent;
+}
+.tabs button{
+ min-height:42px;padding:7px 15px;border-radius:999px;
+ background:#bedbff0a;box-shadow:inset 0 0 0 1px #b4d7ff19;
+}
+.tabs button[aria-selected=true]{
+ background:linear-gradient(120deg,#2c626f,#243b56);
+ color:#e4fdff;box-shadow:inset 0 0 0 1px #9df3ff55;
+}
+.tab-indicator{display:none}
+.panel{
+ grid-template-columns:minmax(0,.62fr) minmax(0,1.38fr);
+ align-items:center;gap:clamp(24px,5vw,70px);
+ padding:0;border:0;border-radius:0;background:none;
+}
+.desc h3{margin-bottom:13px;font-size:clamp(1.65rem,3vw,2.7rem);letter-spacing:-.04em}
+.desc p{max-width:38ch;line-height:1.75}
+.panel .shot,.panel .placeholder{
+ border-radius:20px;box-shadow:0 20px 70px #0005;
+}
+.panel .placeholder{
+ border:1px solid #a9eaff36;
+ background:radial-gradient(ellipse at 70% 8%,#367d9069,transparent 72%),linear-gradient(145deg,#293b58,#111a28);
+}
+@media(max-width:780px){
+ .panel{grid-template-columns:1fr;gap:18px}
+ .tabs{margin-bottom:22px}
+}
+@media(max-width:650px){
+ .hero::after{background:linear-gradient(0deg,#0e1015 0%,#0e1015d9 24%,#0e101530 72%,transparent)}
+ .hero video{mask-image:linear-gradient(to bottom,transparent,#000 20%,#000 56%,transparent 95%)}
+}
+
+@media(min-width:781px) and (hover:hover) and (pointer:fine){
+ .tabs{isolation:isolate}
+ .tabs button{position:relative;z-index:1}
+ .tabs button[aria-selected=true]{background:transparent;box-shadow:none}
+ .tab-indicator{
+  display:block;z-index:0;bottom:auto;border-radius:999px;
+  background:linear-gradient(145deg,#8ffaff45 0%,#3c9db933 42%,#4e69ab40 100%);
+  border:1px solid #a6efff66;
+  box-shadow:inset 0 1px 1px #e0ffff66,inset 0 -7px 14px #49b7eb15,0 4px 12px #020b1766;
+  backdrop-filter:blur(12px);
+  transition:transform 420ms cubic-bezier(.22,1,.36,1),width 420ms cubic-bezier(.22,1,.36,1);
+ }
+}
+@media(prefers-reduced-motion:reduce){.tab-indicator{transition:none}}
+.more{margin:0 auto 54px;padding:38px 16px 8px;text-align:center;border-top:1px solid var(--line)}
+.more h2{margin-bottom:10px}.more p{max-width:75ch;margin:0 auto 22px;color:var(--muted)}
+.hero .download-note{margin:12px 0 0;max-width:54ch;font-size:.875rem;line-height:1.55;color:#c4cfdd}
+.download-note code{font:inherit;font-weight:650;color:var(--ink);white-space:nowrap}
+</style>
+<header><nav class="wrap"><a class="brand" href="#top"><img src="tour-assets/image-1.webp" alt="">Backlog Roulette</a><div class="links"><a href="#tour" data-text="tour"></a><div class="locale" aria-label="Language"><button type="button" data-lang="en" aria-pressed="false">EN</button> | <button type="button" data-lang="ru" aria-pressed="true">RU</button></div></div></nav></header>
+<main id="top" class="wrap">
+<div class="hero"><div class="hero-copy"><h1 data-text="title"></h1><p data-text="intro"></p><div class="actions"><a class="button primary" href="https://github.com/byRedFox/BacklogRoulette/releases/latest" data-text="download" aria-describedby="download-note"></a><a class="button" href="#tour" data-text="tour"></a></div><p class="download-note" id="download-note"><span data-text="downloadBefore"></span> <code>BacklogRoulette.exe</code><span data-text="downloadAfter"></span></p></div><video class="shot" id="hero-demo" muted playsinline loop preload="none" poster="tour-assets/image-2.webp" aria-label="Демонстрация рулетки"><source src="tour-assets/roulette-demo.mp4" type="video/mp4"></video><button class="video-toggle" id="video-toggle" type="button" aria-controls="hero-demo"></button></div>
+<section id="tour"><h2 data-text="explore"></h2><div class="tour-shell"><div class="tabs" role="tablist" aria-label="Backlog Roulette"></div><div class="panel" role="tabpanel" tabindex="0" id="feature-panel"><div class="desc"><h3></h3><p></p></div><img class="shot" id="feature-image" hidden alt=""><div class="placeholder" hidden></div></div></div></section>
+<section class="more" aria-labelledby="more-title"><h2 id="more-title" data-text="moreTitle"></h2><p data-text="moreCopy"></p><a class="button primary" href="https://github.com/byRedFox/BacklogRoulette/releases/latest" data-text="download"></a></section>
+</main>
+<footer><div class="wrap foot"><span>Backlog Roulette</span><a href="https://github.com/byRedFox/BacklogRoulette" data-text="github"></a></div></footer>
+<script>
+const shots={steam:'tour-assets/image-4.webp',ports:'tour-assets/image-5.webp',discs:'tour-assets/image-6.webp',emulators:'tour-assets/image-7.webp',xbox:'tour-assets/image-8.webp',music:'tour-assets/image-9.webp',reel:'tour-assets/image-2.webp',game:'tour-assets/image-10.webp',collections:'tour-assets/image-11.webp'};
+const copy={
+ru:{moreTitle:'И это ещё не всё',moreCopy:'Исследуй Backlog Roulette в своём темпе и настрой рулетку под себя.',title:'Во что сыграть дальше?',intro:'Собери свои игры в одном каталоге. Когда глаза разбегаются, крути барабан с обложками и дай рулетке выбрать игру.',download:'Скачать для Windows',downloadBefore:'На GitHub скачай',downloadAfter:', положи в отдельную папку и запусти.',tour:'Обзор возможностей',explore:'Загляни в программу',github:'Проект на GitHub',placeholder:'Здесь будет скриншот раздела',tabs:[
+['Рулетка','Барабан с твоими играми','Выбирай, какие игры попадут на барабан, или крути одну из своих коллекций. Для Steam есть фильтры по жанру, году выхода и отзывам.','reel'],
+['Игры Steam','Твоя библиотека Steam','Импортируй игры из своего аккаунта или выбранных коллекций Steam. Ищи игры в каталоге, открывай страницу в магазине, запускай и устанавливай через Steam.','steam'],
+['Нативные ИИ порты','Нативные порты в одном месте','Укажи папку с установленными портами или добавь нужный порт вручную. Запускай игры из каталога и получай уведомления о новых релизах, если у порта есть ссылка на GitHub.','ports'],
+["Дисковые игры", "Установленные игры с дисков", "Добавь папки с установленными играми в каталог и запускай их из программы. Файл запуска можно выбрать вручную.", "discs"],
+["Эмуляторы", "Игры для разных консолей", "Укажи эмулятор и папку с образами. Программа определит консоль и запустит игру через эмулятор. Если игра вышла на нескольких дисках, при запуске можно указать нужный образ.", "emulators"],
+['Xbox','Личная коллекция Xbox','Добавляй игры вручную, отмечай игры из Game Pass и крути отдельную подборку, когда хочется сыграть на консоли.','xbox'],
+['Коллекции','Подборки под настроение','Объединяй игры из разных разделов. Например, собери всё, к чему хочется вернуться, и нажми «Крутить эту коллекцию».','collections'],
+["Страница игры", "От обложки к игре", "На странице выпавшей игры можно посмотреть трейлер, запустить или установить игру. Для любой игры в каталоге есть «Заметки и Скриншоты». Там можно вести записи и просматривать снимки. Скриншоты из запущенных портов, дисковых игр и эмуляторов сохраняются там же.", "game"],
+["Саундтреки", "Музыка из твоих игр", "Слушай скачанные саундтреки Steam или укажи папку с музыкой на ПК. Переключай треки и ставь их на паузу в мини-плеере.", "music"]]},
+en:{moreTitle:'There’s more to explore',moreCopy:'Explore Backlog Roulette at your own pace and make the reel your own.',title:'What should I play next?',intro:'Keep your games in one catalog. When you can’t decide what to play, spin the cover reel and let it pick a game.',download:'Download for Windows',downloadBefore:'On GitHub, download',downloadAfter:', put it in its own folder, and run it.',tour:'Explore features',explore:'Take a tour',github:'Project on GitHub',placeholder:'Screenshot coming here',tabs:[
+['Roulette','A reel of your own games','Choose what goes on the reel or spin one of your collections. Filter Steam games by genre, release year, or reviews.','reel'],
+["Steam games", "Your Steam library", "Import games from your account or selected Steam collections. Search the catalog, open store pages, and launch or install games through Steam.", "steam"],
+['Native AI ports','Native ports in one place','Select a folder of installed ports or add a port individually. Launch games from the catalog and get release notifications for ports linked to GitHub.','ports'],
+["Disc games", "Games installed from discs", "Add folders of installed games to the catalog and launch them from the app. You can choose the executable yourself.", "discs"],
+["Emulators", "Games from different consoles", "Select an emulator and a folder of game images. The app identifies the console and launches the game. If it spans several discs, choose which image to start with.", "emulators"],
+['Xbox','Your personal Xbox collection','Add games by hand, flag Game Pass titles, and spin your Xbox list when you want to play on your console.','xbox'],
+['Collections','Make your own collections','Bring games from different sections together. Make a list of games you’d like to revisit and spin that collection.','collections'],
+["Game page", "From cover to game", "Open the selected game’s page to watch a trailer, launch the game, or install it. Every game in the catalog has Notes and Screenshots, where you can keep notes and view saved captures. Screenshots taken while playing ports, disc games, or emulated games are saved there too.", "game"],
+["Soundtracks", "Music from your games", "Listen to downloaded Steam soundtracks or choose a music folder on your PC. Skip or pause tracks from the mini-player.", "music"]]}
+};
+const video = document.querySelector('#hero-demo');
+const toggle = document.querySelector('#video-toggle');
+function updateVideoToggle(){
+ toggle.textContent = lang==='ru'
+  ? (video.paused?'Включить видео':'Пауза видео')
+  : (video.paused?'Play video':'Pause video');
+}
+toggle.addEventListener('click', () => {
+ if(video.paused) video.play().catch(() => {});
+ else video.pause();
+});
+video.addEventListener('play', updateVideoToggle);
+video.addEventListener('pause', updateVideoToggle);
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+video.muted = true;
+
+reducedMotion.addEventListener('change', event => { if (event.matches) video.pause(); });
+let panelAnimation;
+let lang='ru', active=0;
+const list=document.querySelector('.tabs'), panel=document.querySelector('.panel');
+const tabs=copy.ru.tabs.map((_,i)=>{
+ const btn=document.createElement('button');
+ btn.id='feature-tab-'+i;btn.type='button';btn.setAttribute('role','tab');btn.setAttribute('aria-controls',panel.id);
+ btn.onclick=()=>{selectTab(i);};list.append(btn);return btn;
+});
+const indicator = document.createElement('span');
+indicator.className = 'tab-indicator';
+indicator.setAttribute('aria-hidden', 'true');
+list.append(indicator);
+function positionIndicator(){
+ const tab = tabs[active];
+ indicator.style.width = tab.offsetWidth + 'px';
+ indicator.style.height = tab.offsetHeight + 'px';
+ indicator.style.top = tab.offsetTop + 'px';
+ indicator.style.transform = 'translateX(' + tab.offsetLeft + 'px)';
+}
+window.addEventListener('resize', positionIndicator);
+function selectTab(index){
+ if(index === active) return;
+ active = index;
+ render();
+ if(!reducedMotion.matches && panel.animate){
+  panelAnimation?.cancel();
+  panelAnimation = panel.animate(
+   [{opacity:.65,transform:'translateY(4px)'},{opacity:1,transform:'translateY(0)'}],
+   {duration:220,easing:'ease-out'}
+  );
+ }
+}
+list.addEventListener('keydown',e=>{
+ const direction={ArrowRight:1,ArrowLeft:-1}[e.key];
+ if(!direction&&e.key!=='Home'&&e.key!=='End')return;
+ e.preventDefault();
+ selectTab(e.key==='Home'?0:e.key==='End'?tabs.length-1:(active+direction+tabs.length)%tabs.length);
+ tabs[active].focus();
+});
+for(const button of document.querySelectorAll('[data-lang]'))button.onclick=()=>{lang=button.dataset.lang;render();};
+function render(){
+ const text=copy[lang];document.documentElement.lang=lang;
+ for(const el of document.querySelectorAll('[data-text]'))el.textContent=text[el.dataset.text];
+ for(const button of document.querySelectorAll('[data-lang]'))button.setAttribute('aria-pressed',String(button.dataset.lang===lang));
+ tabs.forEach((tab,i)=>{tab.textContent=text.tabs[i][0];tab.tabIndex=i===active?0:-1;tab.setAttribute('aria-selected',String(i===active));});
+ positionIndicator();
+ updateVideoToggle();
+ video.setAttribute('aria-label',lang==='ru'?'Демонстрация рулетки':'Roulette demonstration');
+ const [label,title,description,shot]=text.tabs[active];
+ panel.setAttribute('aria-labelledby',tabs[active].id);
+ panel.querySelector('h3').textContent=title;panel.querySelector('p').textContent=description;
+ const img=panel.querySelector('img'), placeholder=panel.querySelector('.placeholder');
+ img.hidden=!shot;placeholder.hidden=Boolean(shot);
+ if(shot){img.src=shots[shot];img.alt=label;}else{img.removeAttribute('src');}
+ placeholder.textContent=text.placeholder+' · '+label;
+}
+render();
+if (!reducedMotion.matches) video.play().catch(() => {});
+</script>
+</html>
