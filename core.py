@@ -1446,8 +1446,14 @@ def fetch_family_games(token, steam_id):
         "access_token": token, "family_groupid": group_id, "steamid": steam_id, "include_own": "false",
         "include_excluded": "false", "include_free": "false", "include_non_games": "false",
         "language": "russian", "max_apps": 50000}).json().get("response") or {})
+    return family_games_from_apps(data.get("apps") or [], steam_id)
+
+
+def family_games_from_apps(apps, steam_id):
+    """Игры общей библиотеки, доступные вам, из ответа Steam: [{"appid", "name", "owners"}]. apps — список
+    {"appid", "owner_steamids", "name", "exclude_reason", "app_type"} (из Web API или из parse_family_apps)."""
     games, kinds, excluded = [], {}, 0
-    for app in data.get("apps") or []:
+    for app in apps or []:
         appid = int(app.get("appid") or 0)
         owners = [str(o) for o in app.get("owner_steamids") or []]
         kind = app.get("app_type", FAMILY_APP_TYPE_GAME)
@@ -1473,6 +1479,251 @@ def fetch_family_games(token, steam_id):
     log.info("Семейная группа Steam: игр доступно %d, недоступно (закрыто владельцем) %d, все типы в ответе: %s",
              len(games), excluded, kinds)
     return games
+
+
+# С декабря 2026 Steam не выдаёт сайту токен для api.steampowered.com. Страница «Семья» магазина спрашивает те же
+# службы у самого магазина: store.steampowered.com/um/FamilyGroups/<метод>/?input_protobuf_encoded=<запрос>,
+# вход — куки встроенного браузера. Запрос и ответ — в двоичном формате protobuf; номера полей — по описаниям
+# служб Steam (steammessages_familygroups.steamclient.proto в открытом репозитории SteamTracking/Protobufs).
+# Здесь только сборка запросов и разбор ответов; сами запросы шлёт страница во встроенном браузере (SteamWebToken).
+FAMILY_MAX_APPS = 50000
+PB_VARINT, PB_FIXED64, PB_BYTES, PB_FIXED32 = 0, 1, 2, 5
+
+
+def _pb_varint(value):
+    out = bytearray()
+    value = int(value)
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        out.append(byte | (0x80 if value else 0))
+        if not value:
+            return bytes(out)
+
+
+def _pb_key(number, kind):
+    return _pb_varint(number << 3 | kind)
+
+
+def _pb_read_varint(data, pos):
+    result = shift = 0
+    while True:
+        if pos >= len(data) or shift > 63:
+            raise ValueError("число оборвано")
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return result, pos
+        shift += 7
+
+
+def pb_fields(data):
+    """Поля сообщения protobuf по порядку: [(номер, тип, значение)] — числа как int, строки и вложенные
+    сообщения как bytes. Битые данные — ValueError."""
+    fields, pos, data = [], 0, bytes(data)
+    while pos < len(data):
+        key, pos = _pb_read_varint(data, pos)
+        number, kind = key >> 3, key & 7
+        if kind == PB_VARINT:
+            value, pos = _pb_read_varint(data, pos)
+        elif kind == PB_FIXED64:
+            value, pos = int.from_bytes(data[pos:pos + 8], "little"), pos + 8
+        elif kind == PB_BYTES:
+            size, pos = _pb_read_varint(data, pos)
+            value, pos = data[pos:pos + size], pos + size
+        elif kind == PB_FIXED32:
+            value, pos = int.from_bytes(data[pos:pos + 4], "little"), pos + 4
+        else:
+            raise ValueError(f"неизвестный тип поля {kind}")
+        if pos > len(data) or not number:
+            raise ValueError("сообщение оборвано")
+        fields.append((number, kind, value))
+    return fields
+
+
+def _b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def family_group_request(steam_id):
+    """Запрос GetFamilyGroupForUser в base64: steamid (поле 1, uint64)."""
+    return _b64(_pb_key(1, PB_VARINT) + _pb_varint(int(steam_id)))
+
+
+def parse_family_group(data):
+    """Номер семейной группы из ответа GetFamilyGroupForUser или None — вы не в семейной группе."""
+    group, not_member = 0, False
+    for number, kind, value in pb_fields(data):
+        if number == 1 and kind in (PB_VARINT, PB_FIXED64):
+            group = value
+        elif number == 2 and kind == PB_VARINT:
+            not_member = bool(value)
+    return None if not_member or not group else group
+
+
+def family_apps_request(group_id, steam_id):
+    """Запрос GetSharedLibraryApps в base64 — как у прежнего запроса через Web API: без своих игр, без закрытых
+    владельцем, без не-игр, названия на русском. Поля: 1 family_groupid (fixed64), 2 include_own, 3
+    include_excluded, 5 language, 6 max_apps, 7 include_non_games, 8 steamid (fixed64)."""
+    language = "russian".encode("ascii")
+    return _b64(_pb_key(1, PB_FIXED64) + int(group_id).to_bytes(8, "little")
+                + _pb_key(2, PB_VARINT) + b"\x00" + _pb_key(3, PB_VARINT) + b"\x00"
+                + _pb_key(5, PB_BYTES) + _pb_varint(len(language)) + language
+                + _pb_key(6, PB_VARINT) + _pb_varint(FAMILY_MAX_APPS)
+                + _pb_key(7, PB_VARINT) + b"\x00"
+                + _pb_key(8, PB_FIXED64) + int(steam_id).to_bytes(8, "little"))
+
+
+def parse_family_apps(data):
+    """Игры из ответа GetSharedLibraryApps — в том же виде, что приходил из Web API: [{"appid",
+    "owner_steamids", "name", "exclude_reason", "app_type"}]. Поля игры: 1 appid, 2 owner_steamids (fixed64,
+    повторяется), 6 name, 10 exclude_reason, 14 app_type (нет поля — игра)."""
+    apps = []
+    for number, kind, value in pb_fields(data):
+        if number != 1 or kind != PB_BYTES:
+            continue
+        app = {"appid": 0, "owner_steamids": [], "name": "", "exclude_reason": 0, "app_type": FAMILY_APP_TYPE_GAME}
+        for field, field_kind, item in pb_fields(value):
+            if field == 1 and field_kind == PB_VARINT:
+                app["appid"] = item
+            elif field == 2 and field_kind == PB_FIXED64:
+                app["owner_steamids"].append(str(item))
+            elif field == 2 and field_kind == PB_BYTES:  # упакованный список
+                app["owner_steamids"] += [str(int.from_bytes(item[i:i + 8], "little"))
+                                          for i in range(0, len(item) - 7, 8)]
+            elif field == 6 and field_kind == PB_BYTES:
+                app["name"] = item.decode("utf-8", "replace")
+            elif field == 10 and field_kind == PB_VARINT:
+                app["exclude_reason"] = item
+            elif field == 14 and field_kind == PB_VARINT:
+                app["app_type"] = item
+        if app["appid"]:
+            apps.append(app)
+    return apps
+
+
+# --- Магазин Microsoft: описание, скриншоты и трейлеры для «Игр XBOX» ---
+# Открытый каталог, из которого берёт данные сам магазин Xbox/Microsoft: без ключа и без входа, только чтение
+# по HTTPS. Адрес не официальный API — Microsoft может его поменять; тогда у игры просто не будет описания.
+# Регион — США (каталог там полный), язык — сначала русский, нет перевода — английский
+MS_CATALOG = "https://displaycatalog.mp.microsoft.com/v7.0"
+MS_MARKET = "US"
+MS_LANGUAGES = "ru-RU,en-US"
+MS_ID_RE = re.compile(r"[0-9A-Z]{12}")
+MS_IMAGE_HOSTS = ("store-images.s-microsoft.com",)
+# Ссылка на игру в магазине: xbox.com/…/games/store/<имя>/9NG557284KT1 или microsoft.com/…/p/<имя>/9NG557284KT1
+MS_LINK_RE = re.compile(r"^https?://(?:www\.)?(?:xbox\.com|microsoft\.com|apps\.microsoft\.com)/\S*?/([0-9a-zA-Z]{12})"
+                        r"(?:[/?#]\S*)?$")
+
+
+def msstore_id_from_text(text):
+    """Номер игры магазина из вставленной ссылки xbox.com/microsoft.com или самого номера, иначе None."""
+    text = str(text or "").strip()
+    if MS_ID_RE.fullmatch(text.upper()) and re.search(r"\d", text) and re.search(r"[A-Za-z]", text):
+        return text.upper()
+    match = MS_LINK_RE.match(text)
+    return match.group(1).upper() if match else None
+
+
+def _ms_https(uri):
+    """Адрес картинки или видео каталога — только https; «//store-images…» — с https:."""
+    uri = str(uri or "").strip()
+    if uri.startswith("//"):
+        uri = "https:" + uri
+    return uri if uri.startswith("https://") else ""
+
+
+def msstore_search(term):
+    """Игры магазина Microsoft по названию: [{"id", "name", "icon"}] — только игры (без дополнений и валюты).
+    Поиск магазина знает не все игры (часто — только старые), поэтому можно вставить и ссылку на игру с xbox.com:
+    тогда — ровно эта игра."""
+    term = str(term or "").strip()
+    product_id = msstore_id_from_text(term)
+    if product_id:
+        details = msstore_details(product_id)
+        log.info("Магазин Microsoft: по ссылке номер %s — %s", product_id,
+                 f"«{details['name']}»" if details else "в каталоге не нашлось")
+        return [{"id": product_id, "name": (details or {}).get("name") or product_id, "icon": ""}] if details else []
+    if term.lower().startswith(("http://", "https://")):
+        log.info("Магазин Microsoft: в ссылке не нашёлся номер игры (12 букв и цифр в конце адреса)")
+        return []
+    if len(term) < 2:
+        return []
+    data = fetch(f"{MS_CATALOG}/productFamilies/autosuggest", params={
+        "market": MS_MARKET, "languages": MS_LANGUAGES, "query": term[:100], "productFamilyNames": "Games",
+        "topProducts": 25}).json()
+    found, seen = [], set()
+    for group in (data or {}).get("Results") or []:
+        for product in group.get("Products") or []:
+            pid = str(product.get("ProductId") or "")
+            if product.get("Type") != "Game" or not MS_ID_RE.fullmatch(pid) or pid in seen:
+                continue
+            seen.add(pid)
+            icon = _ms_https(product.get("Icon"))
+            found.append({"id": pid, "name": str(product.get("Title") or pid),
+                          "icon": icon + "?w=96&h=96&mode=scale&q=90" if icon else ""})
+    return found
+
+
+def msstore_match(name):
+    """Игра магазина Microsoft с тем же названием (без ™, ®, регистра и знаков) или None — тогда не угадываем."""
+    def plain(text):
+        return " ".join(re.sub(r"[^\w]+", " ", re.sub(r"[™®©]", "", str(text))).casefold().split())
+    want = plain(name)
+    found = msstore_search(name)
+    for game in found:
+        if plain(game["name"]) == want:
+            return game
+    log.info("Магазин Microsoft «%s»: найдено %d, с тем же названием — нет", name, len(found))
+    return None
+
+
+def msstore_details(product_id):
+    """Карточка игры из магазина Microsoft — в том же виде, что карточка Steam для страницы игры:
+    {"name", "description", "about", "genres", "release_date", "developers", "publishers", "screenshots",
+    "movies", "url", "source": "msstore"} или None — такой игры в каталоге нет."""
+    if not MS_ID_RE.fullmatch(str(product_id or "")):
+        return None
+    data = fetch(f"{MS_CATALOG}/products", params={
+        "bigIds": product_id, "market": MS_MARKET, "languages": MS_LANGUAGES, "MS-CV": "DGU1mcuYo0WMMp+F.1"}).json()
+    products = (data or {}).get("Products") or []
+    if not products:
+        log.info("Магазин Microsoft: карточки %s нет в каталоге (ответ без Products, поля: %s)", product_id,
+                 ", ".join(sorted(map(str, data or {})))[:120] if isinstance(data, dict) else type(data).__name__)
+        return None
+    product = products[0]
+    texts = product.get("LocalizedProperties") or []
+    text = next((t for t in texts if str(t.get("Language") or "").lower().startswith("ru")), texts[0] if texts else {})
+    screenshots, poster = [], ""
+    for image in text.get("Images") or []:
+        uri = _ms_https(image.get("Uri"))
+        if not uri or not uri.split("/")[2] in MS_IMAGE_HOSTS:
+            continue
+        if image.get("ImagePurpose") == "Screenshot":
+            screenshots.append({"thumb": uri + "?w=600&h=338&mode=scale&q=90",
+                                "full": uri + "?w=1920&h=1080&mode=scale&q=90"})
+        elif image.get("ImagePurpose") in ("SuperHeroArt", "TitledHeroArt") and not poster:
+            poster = uri + "?w=1280&mode=scale&q=90"
+    # Трейлеры магазина Microsoft не берём: видеосервер отвечает программе «403 — доступ запрещён» (и в браузере
+    # тоже), а старые ролики — не в том виде, что понимает проигрыватель. Для игр XBOX — описание и скриншоты
+    movies = []
+    release = ""
+    market = (product.get("MarketProperties") or [{}])[0] or {}
+    stamp = str(market.get("OriginalReleaseDate") or "")
+    match = re.match(r"(\d{4})-(\d{2})-(\d{2})", stamp)
+    if match and match.group(1) > "1971":
+        release = f"{match.group(3)}.{match.group(2)}.{match.group(1)}"
+    properties = product.get("Properties") or {}
+    genres = [str(g) for g in (properties.get("Categories") or [properties.get("Category")]) if g]
+    description = str(text.get("ProductDescription") or text.get("ShortDescription") or "").strip()
+    developer, publisher = str(text.get("DeveloperName") or "").strip(), str(text.get("PublisherName") or "").strip()
+    log.info("Магазин Microsoft %s: язык %s, описание %d знаков, скриншотов %d", product_id,
+             text.get("Language") or "?", len(description), len(screenshots))
+    return {"name": str(text.get("ProductTitle") or ""), "description": description, "about": "",
+            "genres": genres, "release_date": release, "developers": [developer or publisher] if developer or publisher
+            else [], "publishers": [publisher] if publisher else [], "screenshots": screenshots, "movies": movies,
+            "url": f"https://www.xbox.com/ru-RU/games/store/-/{product_id}", "source": "msstore"}
 
 
 def _report(progress, text, percent):
@@ -1582,7 +1833,12 @@ def load_steam_library(api_key, steam_id, progress=None, family_token=None):
 
     # family: None — не проверяли (нет входа в магазин) или Steam не ответил; [] — не в семейной группе
     family, family_member, family_error = None, None, ""
-    if family_token:
+    if isinstance(family_token, dict):
+        # Семейная группа уже узнана во встроенном браузере (сайт магазина, SteamWebToken)
+        _report(progress, f"Ваших игр: {own_count}. Проверяю семейную группу Steam…", 12)
+        family_member = bool(family_token.get("member"))
+        family = family_games_from_apps(family_token.get("apps"), steam_id) if family_member else []
+    elif family_token:
         _report(progress, f"Ваших игр: {own_count}. Проверяю семейную группу Steam…", 12)
         try:
             family = fetch_family_games(family_token, steam_id)
@@ -5704,19 +5960,46 @@ def _clean_note(data, game):
             continue
         date = str(item.get("date") or "")
         created = item.get("created")
+        # Снимок удалили из папки screenshots сами, без программы, — в заметке его больше нет: без заглушки.
+        # Сколько таких — в note["missing"], load_note перезапишет заметку уже без них
+        images = [p for p in item.get("images") or [] if isinstance(p, str)]
+        kept = [p for p in images if _screenshot_exists(p)]
+        note["missing"] = note.get("missing", 0) + len(images) - len(kept)
         note["sessions"].append({
             "id": str(item.get("id") or secrets.token_hex(6))[:32],
             "date": date if _NOTE_DATE_RE.fullmatch(date) else time.strftime("%Y-%m-%d"),
             "created": created if isinstance(created, int) else 0,
             "text": str(item.get("text") or ""),
-            "images": [str(p) for p in item.get("images") or [] if isinstance(p, str)],
+            "images": kept,
         })
     return note
+
+
+def _screenshot_exists(image):
+    """Файл снимка из заметки на месте: PNG внутри папки screenshots (см. screenshot_file) и есть на диске."""
+    path = screenshot_file(image)
+    return bool(path) and os.path.isfile(path)
 
 
 def _read_note(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def _drop_missing_screenshots(game, note):
+    """Снимки, удалённые из папки screenshots без программы, уже убраны из note — перезаписать файл заметки без них,
+    чтобы программа больше не искала эти файлы. В журнал — только сколько их было."""
+    missing = note.pop("missing", 0)
+    if not missing:
+        return note
+    log.info("Заметка «%s»: снимков нет в папке screenshots — убраны из заметки: %d", game["name"], missing)
+    try:
+        save_note(game, note)
+    except OSError as e:
+        log.warning("Заметку «%s» не перезаписать без удалённых снимков: %s", game["name"], e)
+    # Запись, где были только эти снимки, без текста, тоже пустая — save_note её не сохранил, убираем и здесь
+    note["sessions"] = [s for s in note["sessions"] if s["text"].strip() or s["images"]]
+    return note
 
 
 def load_note(game):
@@ -5733,7 +6016,7 @@ def load_note(game):
             log.warning("Заметку «%s» не перенести под номер Steam: %s", game["name"], e)
             path = _note_path(old)
     try:
-        return _clean_note(_read_note(path), game)
+        note = _clean_note(_read_note(path), game)
     except FileNotFoundError:
         return empty_note(game)
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
@@ -5744,6 +6027,7 @@ def load_note(game):
             broken = path
         log.warning("Заметка «%s» повреждена (%s) — файл отложен как %s", game["name"], e, os.path.basename(broken))
         return dict(empty_note(game), broken=os.path.basename(broken))
+    return _drop_missing_screenshots(game, note)
 
 
 def save_note(game, note):
@@ -7732,3 +8016,27 @@ def generate_sounds():
         if not os.path.exists(paths[name]):
             _write_wav(paths[name], make())
     return paths
+
+
+# --- Игра XBOX «комбо»: магазин Microsoft + Steam ---
+# Игру XBOX, найденную в магазине Microsoft (ms_id), можно ещё связать со Steam (appid) — ради трейлера, отзывов и
+# обзоров. Например, «The Evil Within Digital Bundle» есть только в магазине Xbox, а в Steam — «The Evil Within».
+# Оформление (обложка, фон, логотип) у такой игры — по её собственному названию, как при добавлении: номер Steam
+# для картинок не берём, иначе SteamGridDB подставил бы оформление другой игры
+def art_identity(game):
+    """Игра для поиска картинок: у игры XBOX из магазина Microsoft — без номера Steam."""
+    if isinstance(game, dict) and game.get("ms_id") and game.get("appid"):  # ms_id бывает только у игр XBOX
+        return {k: v for k, v in game.items() if k != "appid"}
+    return game
+
+
+_get_artwork_any = get_artwork
+_griddb_game_id_any = _griddb_game_id
+
+
+def get_artwork(game, *args, **kwargs):  # noqa: F811 — та же функция, но с art_identity
+    return _get_artwork_any(art_identity(game), *args, **kwargs)
+
+
+def _griddb_game_id(game, *args, **kwargs):  # noqa: F811
+    return _griddb_game_id_any(art_identity(game), *args, **kwargs)

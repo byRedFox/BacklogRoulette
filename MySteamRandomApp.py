@@ -24,7 +24,8 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--gamepad-share"]:
 
 LAUNCHED = time.monotonic()  # для замера запуска: отсюда начинается загрузка Qt и библиотек
 
-from PySide6.QtCore import (QAbstractAnimation, QAbstractNativeEventFilter, QEasingCurve, QEvent, QObject, QPoint,
+from PySide6.QtCore import (QAbstractAnimation, QAbstractNativeEventFilter, QEasingCurve, QEvent, QFileSystemWatcher,
+                            QObject, QPoint,
                             QPointF, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, QStandardPaths, Qt, QTimer, QUrl,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QBrush, QColor, QCursor, QDesktopServices, QFont, QFontMetrics, QIcon, QImage,
@@ -157,7 +158,7 @@ except ImportError:
 
 import core
 
-__version__ = "2.7.2"
+__version__ = "2.8.0"
 APP_NAME = "Backlog Roulette"
 APP_ID = "byRedFox.BacklogRoulette"  # для Windows: своя иконка и группа на панели задач
 AUTHOR = "Sergey Tsepa"
@@ -5792,6 +5793,27 @@ class ShotViewer(QWidget):
             button.setVisible(len(self.paths) > 1)
         self._load()
 
+    def drop_missing(self):
+        """Файлы снимков удалили из папки, пока открыт просмотр, — их больше не листаем. Снимка на экране нет —
+        на его месте следующий; не осталось ни одного — просмотр закрывается."""
+        current = self.paths[self.index] if self.paths else None
+        paths = [p for p in self.paths if os.path.isfile(p)]
+        if paths == self.paths:
+            return
+        if not paths:
+            self.close()
+            return
+        if current in paths:
+            self.index = paths.index(current)
+        else:  # на месте пропавшего — следующий из оставшихся
+            self.index = sum(1 for p in self.paths[:self.index] if p in paths) % len(paths)
+        self.paths = paths
+        self.notice, self._loaded = "", None
+        for button in (self.prev_button, self.next_button):
+            button.setVisible(len(self.paths) > 1)
+        self._load()
+        self.update()
+
     def open_external(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(self.paths[self.index]))
         self.close()
@@ -5899,6 +5921,17 @@ class NotesDialog(MessageBoxBase):
         self.shots_timer.setSingleShot(True)
         self.shots_timer.setInterval(self.DELETE_CONFIRM_MS)
         self.shots_timer.timeout.connect(self._reset_shots_delete)
+        # Снимки удалили из папки screenshots, пока окно открыто, — они сразу пропадают из записей и ленты.
+        # Следим только за папкой снимков этой игры (и за самой screenshots — вдруг удалили всю папку игры);
+        # проводник удаляет файлы по одному — проверяем один раз, когда он закончит
+        self.viewer = None
+        self.shots_sync_timer = QTimer(self)
+        self.shots_sync_timer.setSingleShot(True)
+        self.shots_sync_timer.setInterval(300)
+        self.shots_sync_timer.timeout.connect(self._sync_shots)
+        self.shots_watcher = QFileSystemWatcher(self)
+        self.shots_watcher.directoryChanged.connect(lambda _path: self.shots_sync_timer.start())
+        self._watch_shots()
 
         title = SubtitleLabel(f"Заметки и Скриншоты — {game['name']}", self)
         title.setWordWrap(True)
@@ -6084,27 +6117,71 @@ class NotesDialog(MessageBoxBase):
             if widget:
                 widget.deleteLater()
         images = (entry or {}).get("images") or []
+        # Только снимки, чьи файлы на месте: удалённые из папки не показываются вовсе — без заглушки
+        paths = [p for p in (core.screenshot_file(i) for i in images) if p and os.path.isfile(p)]
         for widget in (self.shots_title, self.shots_folder, self.shots_scroll):
-            widget.setVisible(bool(images))
+            widget.setVisible(bool(paths))
         self.shots_delete_button.setEnabled(bool(images))
-        self._fit_editor(bool(images))
+        self._fit_editor(bool(paths))
         self._shot_queue = []
-        if not images:
+        if not paths:
             return
-        self.shots_title.setText(f"Снимки экрана: {len(images)}")
         thumbs = []
-        for image in images:
-            path = core.screenshot_file(image)
-            thumb = ShotThumb(path if path and os.path.exists(path) else None, self.shots_strip)
-            if thumb.path:
-                thumbs.append(thumb)
-                self._shot_queue.append(thumb)
+        for path in paths:
+            thumb = ShotThumb(path, self.shots_strip)
+            thumbs.append(thumb)
+            self._shot_queue.append(thumb)
             self.shots_layout.insertWidget(self.shots_layout.count() - 1, thumb)
-        paths = [thumb.path for thumb in thumbs]
+        self.shots_title.setText(f"Снимки экрана: {len(thumbs)}")
         for i, thumb in enumerate(thumbs):
-            thumb.clicked.connect(lambda i=i: ShotViewer(self.win, paths, i,
-                                                         lambda path: self._delete_shot(entry, path)))
+            thumb.clicked.connect(lambda i=i: self._open_viewer(entry, paths, i))
         QTimer.singleShot(0, self._load_next_shot)
+
+    def _open_viewer(self, entry, paths, index):
+        self.viewer = ShotViewer(self.win, paths, index, lambda path: self._delete_shot(entry, path))
+        self.viewer.destroyed.connect(lambda *_: setattr(self, "viewer", None))
+
+    def _watch_shots(self):
+        """Следить за папкой снимков игры и за папкой screenshots — те, что уже есть (новые добавятся со снимком)."""
+        watched = {os.path.normcase(os.path.normpath(d)) for d in self.shots_watcher.directories()}
+        folders = [f for f in (core.SCREENSHOTS_DIR, core.screenshot_folder(self.game)) if os.path.isdir(f)]
+        folders = [f for f in folders if os.path.normcase(os.path.normpath(f)) not in watched]
+        if folders:
+            self.shots_watcher.addPaths(folders)
+
+    def _sync_shots(self):
+        """Убрать из заметки снимки, чьих файлов больше нет в папке, — и из ленты, и из открытого просмотра."""
+        self._watch_shots()  # папку игры удалили и создали снова — следить заново
+        missing, emptied = 0, []
+        for entry in self.note["sessions"]:
+            images = entry.get("images") or []
+            kept = [i for i in images if core.screenshot_file(i) and os.path.isfile(core.screenshot_file(i))]
+            if len(kept) != len(images):
+                missing += len(images) - len(kept)
+                entry["images"] = kept
+                if entry is not self.current and not kept and not entry["text"].strip():
+                    emptied.append(entry)  # в записи были только эти снимки — она пустая
+        if self.viewer is not None:
+            try:
+                self.viewer.drop_missing()
+            except RuntimeError:  # просмотр уже закрыт
+                self.viewer = None
+        if not missing:
+            return
+        core.log.info("Заметка «%s»: снимков нет в папке screenshots — убраны из заметки: %d",
+                      self.game["name"], missing)
+        self.dirty = True
+        self.save()
+        if emptied:
+            self._store()
+            self.note["sessions"] = [s for s in self.note["sessions"] if not any(s is e for e in emptied)]
+            self._fill_list(select=self.current)
+        else:
+            for row, entry in enumerate(self.rows):
+                item = self.entries.item(row)
+                if item:
+                    item.setText(self._entry_text(entry))
+            self._show_shots(self.current)
 
     def _load_next_shot(self):
         """Миниатюры — по одной за проход: два десятка снимков 4K не подвешивают окно."""
@@ -6128,6 +6205,7 @@ class NotesDialog(MessageBoxBase):
         """Снимок, сделанный, пока окно открыто, — сразу в заметку окна: иначе окно, сохраняясь, затёрло бы его."""
         self._store()
         session_id = core.attach_screenshot(self.note, session_id, image)
+        self._watch_shots()  # первый снимок игры — папка для неё только что появилась
         self.dirty = True
         entry = next(s for s in self.note["sessions"] if s["id"] == session_id)
         if entry is self.current:
@@ -6340,6 +6418,10 @@ class NotesDialog(MessageBoxBase):
         self.save()
         self.delete_timer.stop()
         self.shots_timer.stop()
+        self.shots_sync_timer.stop()
+        dirs = self.shots_watcher.directories()
+        if dirs:
+            self.shots_watcher.removePaths(dirs)  # окно закрыто — за папками больше не следим
         super().done(code)
 
 
@@ -6451,6 +6533,14 @@ class GamePage(QWidget):
                                     "и в коллекциях — там её можно крутить")
         self.done_button.clicked.connect(lambda: self.home.remove_from_roulette(self.game))
         self.win.rouletteChanged.connect(lambda: self.game is not None and self.update_buttons())
+        # Кубок, как у портов: пройденная игра уходит из общей рулетки (в коллекциях крутится), вместо «Играть» —
+        # выключенная «Пройдена». Снова поставили — «Вернуть в игру»
+        self.complete_button = PushButton("Отметить пройденной", self, trophy_icon())
+        self.complete_button.setToolTip("Игра уйдёт из общей рулетки, но останется в «Играх Steam» и в коллекциях. "
+                                        "Дату можно указать свою — если прошли давно")
+        self.complete_button.clicked.connect(lambda: self.home.mark_completed(self.game))
+        self.replay_button = PushButton("Вернуть в игру", self, FIF.SYNC)
+        self.replay_button.clicked.connect(lambda: self.home.unmark_completed(self.game))
         self.cover_button = PushButton("Своя обложка", self, FIF.PHOTO)
         self.cover_button.clicked.connect(self.home.choose_cover)
         self.notes_button = PushButton("Заметки и Скриншоты", self, fluent_icon("QUICK_NOTE", FIF.EDIT))
@@ -6486,7 +6576,8 @@ class GamePage(QWidget):
         # Кнопки по центру; в узком окне переносятся на вторую строку
         buttons_box = QWidget(self)
         buttons = CenteredFlowLayout(buttons_box, spacing=12)
-        for button in (self.play_button, self.link_button, self.spin_button, self.done_button, self.notes_button,
+        for button in (self.play_button, self.link_button, self.spin_button, self.done_button, self.complete_button,
+                       self.replay_button, self.notes_button,
                        self.cards_button, self.cover_button, self.store_button, self.soundtrack_button,
                        self.collection_button, back_button, library_button):
             buttons.addWidget(button)
@@ -7091,7 +7182,19 @@ class GamePage(QWidget):
         self.store_button.setToolTip(OWNED_STORE_TIP if owned else "Страница игры в магазине Steam")
         self.play_button.setText("Играть" if installed else "Установить")
         self.play_button.setIcon(FIF.PLAY if installed else FIF.DOWNLOAD)
-        self.done_button.setVisible(bool(self.game) and not self.win.roulette.has(self.game))
+        completed = bool(self.game and self.game.get("completed_at"))
+        self.play_button.setEnabled(not completed)
+        self.play_button.setToolTip("")
+        if completed:  # пройденная: кнопка с кубком выключена, как у портов
+            self.play_button.setVisible(True)
+            self.play_button.setText("Пройдена")
+            self.play_button.setIcon(trophy_icon())
+            self.play_button.setToolTip(completed_text(self.game)[:1].upper() + completed_text(self.game)[1:]
+                                        + ". Снова играть — «Вернуть в игру»")
+        self.complete_button.setIcon(trophy_icon())  # цвет — под тему, её могли сменить
+        self.complete_button.setVisible(bool(self.game) and not completed)
+        self.replay_button.setVisible(completed)
+        self.done_button.setVisible(bool(self.game) and not completed and not self.win.roulette.has(self.game))
         music_page = getattr(self.win, "music_page", None)
         album = music_page.album_for_game(self.game) if music_page and self.game else None
         owned = music_page.owned_for_game(self.game) if music_page and self.game and not album else None
@@ -8576,6 +8679,44 @@ class HomePage(QWidget):
     SECTION_NAMES = {"steam": "«Игры Steam»", "port": "«Игры Native Port's»", "disc": "«Дисковые игры»",
                      "emu": "«Эмуляторы»", "xbox": "«Игры XBOX»"}
 
+    def mark_completed(self, game):
+        """Кубок у игры Steam: остаётся в списке и коллекциях, из общей рулетки уходит. Дата — сегодня или своя."""
+        if not game or game.get("completed_at"):
+            return
+        when = ask_completed(self.win, game["name"],
+                             "Останется в «Играх Steam» и в коллекциях — в коллекции её можно крутить, — но из общей "
+                             "рулетки уйдёт, а вместо «Играть» будет «Пройдена». В Steam ничего не меняется.\n\n"
+                             "Снова сыграть — «Вернуть в игру».")
+        if when is None:
+            return
+        game["completed_at"] = when
+        if not self.win.save_library():
+            game.pop("completed_at", None)
+            return
+        core.log.info("«%s»: отмечена пройденной (Steam, %s)", game["name"], completed_text(game))
+        self._steam_completed_changed(game)
+        notify("success", self.win, "Игра пройдена 🏆", f"«{game['name']}». Поздравляю!", 5000)
+
+    def unmark_completed(self, game):
+        if not game or not game.get("completed_at"):
+            return
+        old = game.pop("completed_at")
+        if not self.win.save_library():
+            game["completed_at"] = old
+            return
+        core.log.info("«%s»: снова в игре (Steam)", game["name"])
+        self._steam_completed_changed(game)
+        notify("success", self.win, "Снова в игре", f"«{game['name']}» снова крутится в рулетке.", 4000)
+
+    def _steam_completed_changed(self, game):
+        if self.current is game and game.get("completed_at"):  # выпала на барабане — там больше не стоит
+            self.current = None
+            self.name_label.setText("")
+        self.win.libraryChanged.emit()
+        self.win.rouletteChanged.emit()  # пул рулетки и кнопки страницы игры
+        if self.game_page.game is game:
+            self.game_page.update_buttons()
+
     def remove_from_roulette(self, game):
         """«Убрать из рулетки»: игра больше не выпадает на барабане, но остаётся в своём разделе и в коллекциях.
         Вернуть её в рулетку нельзя — крутить можно в коллекции."""
@@ -8932,7 +9073,7 @@ class LibraryPage(QWidget):
         self.grid.viewport().setAttribute(Qt.WA_Hover)
         self.grid.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.grid.verticalScrollBar().setSingleStep(30)
-        self.grid.setItemDelegate(CoverTileDelegate(self.thumbs, self.grid))
+        self.grid.setItemDelegate(PortTileDelegate(self.thumbs, self.grid))  # как у портов: пройденная — с кубком
         self.grid.setStyleSheet("QListWidget {background: transparent; border: none; outline: none}")
         if SmoothScrollDelegate:
             self._grid_scroll = SmoothScrollDelegate(self.grid)  # полосы прокрутки как у остальных списков
@@ -9102,7 +9243,7 @@ class LibraryPage(QWidget):
                            OWNED_STORE_TEXT if owned else "Открыть в магазине Steam", menu)
             store.setToolTip(OWNED_STORE_TIP if owned else "")
             store.triggered.connect(lambda: self.win.open_in_steam(f"steam://store/{appid}", game, "store"))
-            menu.addActions([launch, store])
+            menu.addActions([store] if game.get("completed_at") else [launch, store])  # пройденную — не запускаем
         else:
             link = Action(FIF.SEARCH, "Найти в Steam", menu)
             link.setToolTip("Добавлена вручную, без связи со Steam: найдите её в магазине, и появятся описание, "
@@ -9113,6 +9254,15 @@ class LibraryPage(QWidget):
         show = Action(FIF.GAME, "Открыть страницу игры", menu)
         show.triggered.connect(lambda: self.open_page(game))
         menu.addAction(show)
+        if game.get("completed_at"):
+            replay = Action(FIF.SYNC, "Вернуть в игру", menu)
+            replay.setToolTip(completed_text(game)[:1].upper() + completed_text(game)[1:])
+            replay.triggered.connect(lambda: self.win.home_page.unmark_completed(game))
+            menu.addAction(replay)
+        else:
+            complete = Action(trophy_icon(), "Отметить пройденной", menu)
+            complete.triggered.connect(lambda: self.win.home_page.mark_completed(game))
+            menu.addAction(complete)
         menu.addSeparator()
         own_cover = Action(FIF.PHOTO, "Своя обложка…", menu)
         own_cover.triggered.connect(lambda: self.choose_cover(game))
@@ -9201,15 +9351,23 @@ class LibraryPage(QWidget):
         for game in sort_games(self.win.library.games, self.sort_box.mode()):
             if query and query not in game["name"].casefold():
                 continue
+            completed = bool(game.get("completed_at"))
             for view in (self.list, self.grid):
-                item = QListWidgetItem(game["name"] if view is self.list else "")
+                text = game["name"] + (f" — {completed_text(game)}" if completed else "")
+                item = QListWidgetItem(text if view is self.list else "")
                 item.setData(Qt.UserRole, game["name"])
+                item.setData(PortTileDelegate.COMPLETED_ROLE, completed)
+                if view is self.list and completed:
+                    item.setIcon(trophy_icon())
                 if view is self.grid:
-                    item.setToolTip(game["name"])
+                    item.setToolTip(text)
                     item.setSizeHint(QSize(tile.width() + 2 * CoverTileDelegate.PAD,
                                            tile.height() + CoverTileDelegate.TEXT_H + 2 * CoverTileDelegate.PAD))
                 view.addItem(item)
         text = f"Всего игр: {len(self.win.library.games)}"
+        done = sum(bool(game.get("completed_at")) for game in self.win.library.games)
+        if done:
+            text += f" · пройдено: {done}"
         unlinked = sum(not game.get("appid") for game in self.win.library.games)
         if unlinked:
             text += f" · без связи со Steam: {unlinked} — правый клик по игре → «Найти в Steam»"
@@ -9405,11 +9563,11 @@ class LibraryPage(QWidget):
         if not QWebEngineView:
             self._start_load(api_key, steam_id, None)
             return
-        # Семейную группу Steam показывает только тому, кто вошёл в магазин: сначала берём токен входа
-        self._progress_dialog.set_progress("Проверяю вход в магазин Steam…", 2)
+        # Семейную группу Steam показывает только тому, кто вошёл в магазин: спрашиваем её во встроенном браузере
+        self._progress_dialog.set_progress("Проверяю семейную группу Steam…", 2)
         reader = SteamWebToken(self)
-        reader.finished.connect(lambda token: self._start_load(api_key, steam_id, token))
-        reader.failed.connect(lambda message: (core.log.warning("Токен магазина Steam не получен: %s", message),
+        reader.finished.connect(lambda family: self._start_load(api_key, steam_id, family))
+        reader.failed.connect(lambda message: (core.log.warning("Семейная группа Steam не проверена: %s", message),
                                                self._start_load(api_key, steam_id, None)))
         reader.start()
 
@@ -9507,13 +9665,16 @@ class LibraryPage(QWidget):
         for game in selected:
             added += self.win.library.add(game["name"], game["appid"]) == "added"
 
-        removed = kept = 0
+        removed = kept = kept_done = 0
         if choice["import_replace"]:
             keep = {game["appid"] for game in selected}
             own = {game["appid"] for game in library["games"] if not game["family"]}
             for game in list(self.win.library.games):
                 appid = game.get("appid")
                 if not appid or appid in keep:  # без appid — добавлены вручную
+                    continue
+                if game.get("completed_at"):  # пройденную часто прячут в Steam — отметку и игру не теряем
+                    kept_done += 1
                     continue
                 if keep_unverified and appid not in own:
                     kept += 1
@@ -9523,8 +9684,9 @@ class LibraryPage(QWidget):
 
         if not self.win.save_library():
             return
-        core.log.info("%s: выбор %s, подходит %d, добавлено %d, убрано %d, не убрано без проверки семьи %d",
-                      "Синхронизация" if self._quick else "Импорт", choice, len(selected), added, removed, kept)
+        core.log.info("%s: выбор %s, подходит %d, добавлено %d, убрано %d, не убрано без проверки семьи %d, "
+                      "не убрано пройденных %d", "Синхронизация" if self._quick else "Импорт", choice, len(selected),
+                      added, removed, kept, kept_done)
         self.win.libraryChanged.emit()
         text = f"Подходит под выбор: {len(selected)}. Добавлено новых: {added}."
         if removed:
@@ -9553,6 +9715,9 @@ class LibraryPage(QWidget):
 # --- Страница «Музыка» ------------------------------------------------------
 STEAM_LOGIN_URL = "https://store.steampowered.com/login/"
 STEAM_SOUNDTRACKS_URL = "https://store.steampowered.com/soundtracks/"
+
+import base64  # noqa: E402 — нужны только семейной группе Steam (SteamWebToken)
+from urllib.parse import quote as url_quote  # noqa: E402
 
 
 class SteamOwnedApps(QObject):
@@ -9614,26 +9779,131 @@ class SteamOwnedApps(QObject):
 
 
 class SteamWebToken(SteamOwnedApps):
-    """Временный токен входа в магазин Steam — с ним Steam отвечает, какие игры семейной группы вам доступны.
+    """Семейная группа Steam — так же, как её узнаёт страница «Семья» магазина.
 
-    Магазин выдаёт его тому, кто вошёл на сайт (вход хранится в куках встроенного браузера). Токен живёт
-    только в памяти на время импорта: программа не пишет его ни в лог, ни в файлы. finished(токен) или
-    finished(None) — вход в магазин не выполнен; failed(текст) — магазин не открылся.
+    С декабря 2026 Steam не выдаёт сайту токен для api.steampowered.com: страница семьи спрашивает те же службы
+    у самого магазина — store.steampowered.com/um/FamilyGroups/<метод>/ — в двоичном формате Steam (protobuf),
+    а вход подтверждают куки встроенного браузера. Программа открывает эту страницу невидимой и изнутри неё
+    задаёт два вопроса: в какой вы семейной группе и какие игры в её общей библиотеке. Куки программа не видит
+    и не читает, ничего не нажимается и не меняется — только чтение. В лог — только числа и коды ответа.
+    finished({"member": False}) — вы не в семейной группе; finished({"member": True, "apps": [...]}) — игры
+    общей библиотеки; finished(None) — во встроенном браузере не выполнен вход; failed(текст) — не вышло.
+    Имя класса прежнее — им пользуются окна импорта.
     """
 
-    URL = "https://store.steampowered.com/pointssummary/ajaxgetasyncconfig"
-    TIMEOUT_MS = 15000
+    URL = "https://store.steampowered.com/account/familymanagement"
+    TIMEOUT_MS = 30000
+    # Запрос с открытой страницы: тот же сайт, его куки. Ответ двоичный — читаем его как байты (x-user-defined)
+    # и отдаём программе в base64. Синхронный — чтобы ответ сразу вернулся программе
+    FETCH_JS = r"""(function (path) {
+        var r = {};
+        try {
+            var x = new XMLHttpRequest();
+            x.open('GET', path, false);
+            x.overrideMimeType('text/plain; charset=x-user-defined');
+            x.send();
+            r.status = x.status;
+            r.eresult = x.getResponseHeader('X-eresult') || '';
+            var t = x.responseText || '', parts = [];
+            for (var i = 0; i < t.length; i += 8192) {
+                var chunk = '';
+                for (var j = i; j < Math.min(i + 8192, t.length); j++) {
+                    chunk += String.fromCharCode(t.charCodeAt(j) & 0xff);
+                }
+                parts.push(chunk);
+            }
+            r.body = btoa(parts.join(''));
+        } catch (e) {
+            r.error = String(e).slice(0, 120);
+        }
+        return JSON.stringify(r);
+    })(%s)"""
 
-    def _on_text(self, text):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.steam_id = str(core.load_settings().get("steam_id") or "")
+        self.timer.timeout.disconnect()
+        self.timer.timeout.connect(lambda: self._finish(
+            error=f"страница «Семья» магазина Steam не ответила за {self.TIMEOUT_MS // 1000} секунд"))
+
+    def start(self):
+        if not re.fullmatch(r"\d{17}", self.steam_id):
+            self._finish(error="программа не знает ваш SteamID")
+            return
+        self.timer.start(self.TIMEOUT_MS)
+        self.page.load(QUrl(self.URL))
+
+    def _on_loaded(self, ok):
         if self._done:
             return
-        try:
-            data = json.loads(text)
-        except ValueError:
-            self._finish(error="магазин Steam не выдал токен входа")
+        if "/login" in self.page.url().path():
+            core.log.info("Семейная группа Steam: во встроенном браузере вход в магазин не выполнен")
+            self._finish(None)
             return
-        token = ((data.get("data") or {}).get("webapi_token") if isinstance(data, dict) else None)
-        self._finish(token if isinstance(token, str) and token else None)  # без входа токена нет
+        if not ok:
+            self._finish(error="страница «Семья» магазина Steam не открылась")
+            return
+        self._ask("GetFamilyGroupForUser", core.family_group_request(self.steam_id), self._on_group)
+
+    def _ask(self, method, request, callback):
+        path = f"/um/FamilyGroups/{method}/?input_protobuf_encoded={url_quote(request, safe='')}"
+        self.page.runJavaScript(self.FETCH_JS % json.dumps(path), callback)
+
+    def _answer(self, answer, what):
+        """Байты ответа Steam или None — тогда проверка уже закончена (вход не принят или ошибка)."""
+        try:
+            data = json.loads(answer) if isinstance(answer, str) else {}
+        except ValueError:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        if data.get("error"):
+            self._finish(error=f"{what}: запрос не выполнился ({data['error']})")
+            return None
+        status, eresult = data.get("status"), str(data.get("eresult") or "")
+        if status in (401, 403):
+            core.log.info("Семейная группа Steam: магазин ответил %s — вход во встроенном браузере не принят", status)
+            self._finish(None)
+            return None
+        if status != 200 or eresult not in ("", "1"):
+            self._finish(error=f"{what}: ответ {status}, код Steam {eresult or '—'}")
+            return None
+        try:
+            return base64.b64decode(data.get("body") or "")
+        except ValueError:
+            self._finish(error=f"{what}: ответ не прочитать")
+            return None
+
+    def _on_group(self, answer):
+        if self._done:
+            return
+        body = self._answer(answer, "семейная группа")
+        if body is None:
+            return
+        try:
+            group = core.parse_family_group(body)
+        except ValueError as e:
+            self._finish(error=f"семейная группа: ответ Steam не разобрать ({e})")
+            return
+        if not group:
+            core.log.info("Семейная группа Steam: вы не состоите в семейной группе")
+            self._finish({"member": False})
+            return
+        self._ask("GetSharedLibraryApps", core.family_apps_request(group, self.steam_id), self._on_apps)
+
+    def _on_apps(self, answer):
+        if self._done:
+            return
+        body = self._answer(answer, "общая библиотека")
+        if body is None:
+            return
+        try:
+            apps = core.parse_family_apps(body)
+        except ValueError as e:
+            self._finish(error=f"общая библиотека: ответ Steam не разобрать ({e})")
+            return
+        core.log.info("Семейная группа Steam: общая библиотека получена через сайт магазина — приложений %d "
+                      "(ответ %d КБ)", len(apps), len(body) // 1024)
+        self._finish({"member": True, "apps": apps})
 
 
 class SteamBadgeArtwork(SteamOwnedApps):
@@ -12781,6 +13051,130 @@ def completed_text(port):
     return "пройдена " + time.strftime("%d.%m.%Y", time.localtime(port["completed_at"]))
 
 
+try:  # выбор даты в стиле Windows 11; нет его в этой версии библиотеки — обычное поле даты Qt
+    from qfluentwidgets import CalendarPicker as _DatePickerWidget
+except ImportError:
+    from PySide6.QtWidgets import QDateEdit as _DatePickerWidget
+
+
+class CompletedDialog(MessageBoxBase):
+    """«Отметить пройденной?» — с датой: сегодня или своя (игру прошли давно). when() — отметка времени."""
+
+    def __init__(self, parent, name, text):
+        super().__init__(parent)
+        from PySide6.QtCore import QDate
+        self._today = QDate.currentDate()
+        title = SubtitleLabel("Отметить пройденной?", self)
+        body = BodyLabel(f"«{name}». {text}", self)
+        body.setWordWrap(True)
+        self.today = RadioButton("Сегодня", self)
+        self.other = RadioButton("Своя дата — прошли раньше", self)
+        self.today.setChecked(True)
+        self.picker = _DatePickerWidget(self)
+        if hasattr(self.picker, "setCalendarPopup"):  # QDateEdit
+            self.picker.setCalendarPopup(True)
+            self.picker.setDisplayFormat("dd.MM.yyyy")
+        if hasattr(self.picker, "setDateFormat"):  # CalendarPicker
+            self.picker.setDateFormat("dd.MM.yyyy")
+        self.picker.setDate(self._today)
+        self.picker.setEnabled(False)
+        self.other.toggled.connect(self.picker.setEnabled)
+        for widget in (title, body, self.today, self.other, self.picker):
+            self.viewLayout.addWidget(widget)
+        self.yesButton.setText("Пройдена 🏆")
+        self.cancelButton.setText("Отмена")
+        self.widget.setMinimumWidth(460)
+
+    def when(self):
+        """Выбранная дата — полдень того дня (чтобы часовой пояс не сдвинул день); в будущем — сегодня."""
+        if not self.other.isChecked():
+            return int(time.time())
+        date = self.picker.getDate() if hasattr(self.picker, "getDate") else self.picker.date()
+        if not date or not date.isValid() or date > self._today:
+            return int(time.time())
+        return int(time.mktime((date.year(), date.month(), date.day(), 12, 0, 0, 0, 0, -1)))
+
+
+def ask_completed(win, name, text):
+    """Окно «Отметить пройденной?»: отметка времени выбранной даты или None — отменили."""
+    dialog = CompletedDialog(win, name, text)
+    return dialog.when() if dialog.exec() else None
+
+
+class MsStoreDialog(MessageBoxBase):
+    """Поиск игры в магазине Microsoft по названию: список найденных игр, выбрали строку — chosen."""
+
+    def __init__(self, parent, name):
+        super().__init__(parent)
+        self.chosen = None
+        self._token = 0
+        title = SubtitleLabel("Найти в магазине Microsoft", self)
+        hint = BodyLabel("Выберите игру — на её странице появятся описание и скриншоты из магазина. "
+                         "Поиск магазина знает не все игры: не нашлась — откройте её на xbox.com и вставьте сюда "
+                         "ссылку на страницу игры. Только чтение: ничего не покупается и не скачивается.", self)
+        hint.setWordWrap(True)
+        self.edit = SearchLineEdit(self)
+        self.edit.setText(name)
+        self.edit.searchSignal.connect(lambda _text: self._search())
+        self.edit.returnPressed.connect(self._search)
+        # Вставили ссылку на игру — ищем сразу, без Enter
+        self.edit.textChanged.connect(lambda text: core.msstore_id_from_text(text) and self._search())
+        self.find_button = PushButton("Найти", self, FIF.SEARCH)
+        self.find_button.clicked.connect(self._search)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.edit, 1)
+        search_row.addWidget(self.find_button)
+        self.list = ListWidget(self)
+        self.list.setMinimumHeight(260)
+        self.list.itemSelectionChanged.connect(self._on_select)
+        self.list.itemDoubleClicked.connect(lambda _item: self.yesButton.isEnabled() and self.accept())
+        self.status = CaptionLabel("", self)
+        self.viewLayout.addWidget(title)
+        self.viewLayout.addWidget(hint)
+        self.viewLayout.addLayout(search_row)
+        for widget in (self.list, self.status):
+            self.viewLayout.addWidget(widget)
+        self.yesButton.setText("Связать")
+        self.yesButton.setEnabled(False)
+        self.cancelButton.setText("Отмена")
+        self.widget.setMinimumWidth(560)
+        QTimer.singleShot(0, self._search)
+
+    def _search(self):
+        term = self.edit.text().strip()
+        if len(term) < 2:
+            return
+        self._token += 1
+        token = self._token
+        self.status.setText("Ищу в магазине Microsoft…")
+        self.list.clear()
+        self.yesButton.setEnabled(False)
+        worker = Worker(core.msstore_search, term, parent=self)
+        worker.finished.connect(lambda found: token == self._token and self._show(found))
+        worker.failed.connect(lambda message: token == self._token and (
+            core.log.warning("Магазин Microsoft: поиск «%s» не удался: %s", term[:120], message),
+            self.status.setText("Магазин Microsoft не ответил: " + message.split(": ", 1)[-1])))
+        worker.start()
+
+    def _show(self, found):
+        self.list.clear()
+        for game in found or []:
+            item = QListWidgetItem(f"{game['name']}  ·  {game['id']}")
+            item.setData(Qt.UserRole, game)
+            self.list.addItem(item)
+        self.status.setText(f"Найдено игр: {len(found)}" if found else "Ничего не нашлось. Вставьте ссылку на игру "
+                            "с xbox.com — например, https://www.xbox.com/ru-RU/games/store/…/9NG557284KT1")
+        if len(found or []) == 1:  # одна игра (например, по ссылке) — сразу выбрана, «Связать» доступна
+            self.list.setCurrentRow(0)
+            self.list.item(0).setSelected(True)
+            self._on_select()
+
+    def _on_select(self):
+        item = self.list.currentItem()
+        self.chosen = item.data(Qt.UserRole) if item and item.isSelected() else None
+        self.yesButton.setEnabled(bool(self.chosen))
+
+
 POLAROID_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
 <g transform="rotate(-8 8 8)">
 <rect x="2.8" y="1.2" width="10.4" height="13.6" rx="1.2" fill="none" stroke="{c}" stroke-width="1.2"/>
@@ -12983,6 +13377,11 @@ class PortPage(QWidget):
         self.steam_button.setToolTip("Найдите игру в магазине Steam — здесь появятся её описание, оценки и отзывы. "
                                      "Запускаться она будет по-прежнему своим файлом")
         self.steam_button.clicked.connect(lambda: self.ports_page.link_steam(self.port))
+        # Игра XBOX: описание, скриншоты и трейлеры — из магазина Microsoft (если в Steam её нет)
+        self.ms_button = PushButton("Найти в магазине Microsoft", self, fluent_icon("SHOPPING_CART", FIF.SEARCH))
+        self.ms_button.setToolTip("Найдите игру в магазине Microsoft — здесь появятся её описание и скриншоты. "
+                                  "Если игра есть и в Steam, лучше «Найти в Steam»: там ещё трейлеры, отзывы и оценки")
+        self.ms_button.clicked.connect(lambda: self.ports_page.link_msstore(self.port))
         # Игра для эмулятора: вместо проекта на GitHub — сайт эмулятора (только https, во внешнем браузере)
         self.site_button = PushButton("Сайт эмулятора", self, FIF.GLOBE)
         self.site_button.clicked.connect(self._open_site)
@@ -12998,7 +13397,8 @@ class PortPage(QWidget):
         buttons_box = QWidget(self)
         self.buttons = CenteredFlowLayout(buttons_box, spacing=12)
         for button in (self.play_button, self.update_button, self.updated_button, self.notes_button, self.repo_button,
-                       self.site_button, self.steam_button, self.gamepass_button, self.folder_button, self.edit_button,
+                       self.site_button, self.steam_button, self.ms_button, self.gamepass_button, self.folder_button,
+                       self.edit_button,
                        self.cover_button, self.spin_button, self.roulette_button, self.complete_button,
                        self.replay_button, self.collection_button, back_button):
             self.buttons.addWidget(button)
@@ -13126,11 +13526,28 @@ class PortPage(QWidget):
         clear_layout(self.players_box)
         self.players_title.hide()
         if not self.ports_page.GITHUB:
-            if port.get("appid"):  # связана со Steam — описание, оценки и отзывы оттуда
+            if self.ports_page.KIND == "xbox" and port.get("ms_id") and port.get("appid"):
+                # «Комбо»: описание и скриншоты — из магазина Microsoft, трейлер, отзывы и обзоры — из Steam
+                self._combo = {"left": 2}
+                self._run(core.msstore_details, (port["ms_id"],), lambda d: self._on_combo("ms", d),
+                          lambda message: self._on_combo("ms", None, message))
+                self._run(core.get_game_details, (port["appid"],), lambda d: self._on_combo("steam", d),
+                          lambda message: self._on_combo("steam", None, message))
+                self._run(core.get_reviews, (port["appid"],), self._on_store_reviews,
+                          lambda message: core.log.warning("Отзывы Steam не загрузились: %s", message))
+            elif port.get("appid"):  # связана со Steam — описание, оценки и отзывы оттуда
                 self._run(core.get_game_details, (port["appid"],), self._on_store_details,
                           lambda message: self._on_store_details(None, message))
                 self._run(core.get_reviews, (port["appid"],), self._on_store_reviews,
                           lambda message: core.log.warning("Отзывы Steam не загрузились: %s", message))
+            elif self.ports_page.KIND == "xbox" and port.get("ms_id"):  # связана с магазином Microsoft
+                self._run(core.msstore_details, (port["ms_id"],), self._on_ms_details,
+                          lambda message: self._on_ms_details(None, message))
+            elif self.ports_page.KIND == "xbox" and port.get("ms_query") != port["name"]:
+                # Ещё не искали в магазине Microsoft под этим названием — ищем точное совпадение
+                name = port["name"]
+                self._run(core.msstore_match, (name,), lambda found: self._on_ms_match(name, found),
+                          lambda message: self._on_ms_match(name, None, message))
             else:
                 self._load_wiki()
         show_notes_count(self.notes_button, port)
@@ -13178,6 +13595,65 @@ class PortPage(QWidget):
                           lambda message: self._on_store_translated(None))
         else:
             self._load_wiki()
+        self.refresh()
+
+    # --- Игра XBOX: описание, скриншоты и трейлеры из магазина Microsoft ---
+    def _on_ms_match(self, name, found, error=None):
+        """Поиск по названию: нашлась игра с тем же названием — связываем; нет — описание из Википедии."""
+        port = self.port
+        if port is None or port["name"] != name:
+            return
+        if error:  # магазин не ответил — в другой раз спросим снова, а пока Википедия
+            core.log.info("Магазин Microsoft не ответил для «%s»: %s", name, error)
+            self._load_wiki()
+            self.refresh()
+            return
+        port["ms_query"] = name  # под этим названием уже искали — заново не ищем, пока не переименуют
+        if found:
+            port["ms_id"] = found["id"]
+            core.log.info("«%s»: связана с магазином Microsoft (%s)", name, found["id"])
+            self.ports_page.save()
+            self._run(core.msstore_details, (found["id"],), self._on_ms_details,
+                      lambda message: self._on_ms_details(None, message))
+        else:
+            self.ports_page.save()
+            self._load_wiki()
+        self.refresh()
+
+    def _on_ms_details(self, details, error=None):
+        """Карточка магазина Microsoft пришла — как карточка Steam: скриншоты, трейлер, описание, плашки."""
+        if error:
+            core.log.warning("Магазин Microsoft для «%s» не ответил: %s", self.port["name"], error)
+        self.store = details or {}
+        if details:
+            self._show_media(details)
+        else:
+            self._load_wiki()
+        self.refresh()
+
+    def _on_combo(self, part, details, error=None):
+        """Игра XBOX «комбо»: ждём обе карточки, потом собираем одну — текст и скриншоты из магазина Microsoft,
+        трейлер, Metacritic и обзоры — из Steam. Не ответил один магазин — показываем то, что дал другой."""
+        if error:
+            core.log.warning("%s для «%s» не ответил: %s", "Магазин Microsoft" if part == "ms" else "Steam",
+                             self.port["name"], error)
+        self._combo[part] = details or {}
+        self._combo["left"] -= 1
+        if self._combo["left"]:
+            return
+        ms, steam = self._combo.get("ms") or {}, self._combo.get("steam") or {}
+        if not ms:
+            self._on_store_details(steam or None)  # магазин Microsoft молчит — как обычная игра, связанная со Steam
+            return
+        merged = dict(ms, steam=bool(steam))
+        if steam:
+            merged.update(movies=steam.get("movies") or [], metacritic=steam.get("metacritic"),
+                          metacritic_url=steam.get("metacritic_url"))
+            name = self.port["name"]
+            self.press_links = [(title, f"https://www.google.com/search?q={quote_plus(f'site:{site} {name} обзор')}")
+                                for title, site in REVIEW_SITES]
+        self.store = merged
+        self._show_media(merged)
         self.refresh()
 
     def _on_store_translated(self, details):
@@ -13265,6 +13741,9 @@ class PortPage(QWidget):
             self.gamepass_button.setText("Убрать Game Pass" if port.get("game_pass") else "Отметить Game Pass")
             self.gamepass_button.setToolTip("Игра из подписки Game Pass — на обложке зелёная рамка «GAME PASS»")
         self.steam_button.setVisible(disc and not port.get("appid"))
+        # Найти в магазине Microsoft — пока игра с ним не связана; сменить ссылку потом — в «Изменить…»
+        self.ms_button.setVisible(kind == "xbox" and not port.get("ms_id"))
+        self.ms_button.setText("Найти в магазине Microsoft")
         origin = self.origin
         self.collection_button.setVisible(origin is not None)
         if origin is not None:
@@ -13274,11 +13753,16 @@ class PortPage(QWidget):
         self.roulette_button.setVisible(not completed and not self.win.roulette.has(port))
         self.buttons.invalidate()
 
-        # Дисковая игра: карточка Steam (если связана и Steam её отдал), иначе статья из Википедии
-        store = (self.store or None) if disc and port.get("appid") else None
+        # Дисковая игра: карточка Steam (если связана и Steam её отдал), у игры XBOX — ещё и карточка магазина
+        # Microsoft; иначе статья из Википедии
+        ms = kind == "xbox" and bool(port.get("ms_id"))
+        store = (self.store or None) if disc and (port.get("appid") or ms) else None
+        ms_card = bool(store and store.get("source") == "msstore")
         wiki = self._wiki() if disc and not store else None
+        searching = kind == "xbox" and not port.get("appid") and not port.get("ms_id") \
+            and port.get("ms_query") != port["name"]
         loading = bool(disc and not store and not wiki and (
-            (port.get("appid") and self.store is None) or self._wiki_loading))
+            ((port.get("appid") or ms) and self.store is None) or self._wiki_loading or searching))
 
         clear_layout(self.chips)
         if kind == "emu":
@@ -13316,9 +13800,13 @@ class PortPage(QWidget):
         if store:
             release = (store.get("release_date") or "") + (" (ещё не вышла)" if store.get("coming_soon") else "")
             for caption, value in (("Жанры", ", ".join(store.get("genres") or [])), ("Дата выхода", release),
-                                   ("Разработчик", ", ".join(store.get("developers") or []))):
+                                   ("Разработчик", ", ".join(store.get("developers") or [])),
+                                   ("Издатель", ", ".join(store.get("publishers") or []) if ms_card else "")):
                 if value.strip():
                     chips.append(InfoChip(caption, value, None, self.chips_box))
+        if ms_card:
+            chips.append(InfoChip("Магазин Microsoft", "Страница игры", store.get("url"), self.chips_box))
+        if store and port.get("appid") and (not ms_card or store.get("steam")):
             reviews = self.store_reviews or {}
             if reviews.get("total"):
                 percent = round(100 * reviews["positive"] / reviews["total"])
@@ -13376,7 +13864,11 @@ class PortPage(QWidget):
             self.translated_note.setVisible(bool(note))
             self.original_button.hide()
         source = ""
-        if store and description:
+        if ms_card and description and store.get("steam"):
+            source = "Описание и скриншоты — из магазина Microsoft; трейлер, оценки и отзывы — из Steam."
+        elif ms_card and description:
+            source = "Описание и скриншоты — из магазина Microsoft."
+        elif store and description:
             source = "Описание, оценки и отзывы — из магазина Steam."
         elif wiki:
             source = f"Описание — из Википедии, статья «{wiki.get('title', '')}»."
@@ -13402,6 +13894,9 @@ class PortPage(QWidget):
                 hint = ("Описания нет: игра не связана с магазином Steam, а в Википедии статьи о ней не нашлось. "
                         "Есть в Steam — нажмите «Найти в Steam». Нашлось не то или ничего — поправьте название: "
                         "«Изменить…».")
+            if kind == "xbox" and hint and not port.get("appid"):
+                hint = ("Описания нет: в магазине Microsoft игра с таким названием не нашлась, в Википедии — тоже. "
+                        "Найдите её сами: «Найти в магазине Microsoft» или «Найти в Steam».")
         elif update:
             hint = (f"Вышла новая версия {latest['tag']} (у вас {port['installed_tag']}). Обновление скачиваете "
                     "и ставите вы сами — со страницы релиза. Когда обновите, нажмите «Я обновил» или просто "
@@ -14463,6 +14958,11 @@ class NativePortsPage(QWidget):
                                "Убрать Game Pass" if port.get("game_pass") else "Отметить Game Pass", menu)
             game_pass.triggered.connect(lambda: self.toggle_game_pass(port))
             menu.addAction(game_pass)
+            # Ещё не связана с магазином Microsoft — найти; сменить ссылку потом — в «Изменить…»
+            if not port.get("ms_id"):
+                ms = Action(fluent_icon("SHOPPING_CART", FIF.SEARCH), "Найти в магазине Microsoft…", menu)
+                ms.triggered.connect(lambda: self.link_msstore(port))
+                menu.addAction(ms)
         if not self.GITHUB:  # дисковая игра: описание, оценки и отзывы — из её страницы в Steam
             link = Action(FIF.SEARCH, "Связать с другой игрой Steam…" if port.get("appid") else "Найти в Steam…", menu)
             link.triggered.connect(lambda: self.link_steam(port))
@@ -14676,14 +15176,18 @@ class NativePortsPage(QWidget):
             return
         core.log.info("«%s» (%s) связана со Steam: «%s» (%s)", port["name"], self.T["title"], choice["name"],
                       choice["appid"])
-        self.win.covers.forget(port["name"])  # с номером в Steam найдутся и картинки Steam
+        if not port.get("ms_id"):  # игра XBOX из магазина Microsoft — оформление прежнее, по её названию
+            self.win.covers.forget(port["name"])  # с номером в Steam найдутся и картинки Steam
         self.win.portsChanged.emit()
         if self.page.port is port:
             self.page.show_port(port, keep_origin=True)
-        notify("success", self.win, "Игра связана со Steam",
-               f"«{port['name']}» → «{choice['name']}». " + self.T.get(
-                   "steam_linked", "Описание, оценки и отзывы — оттуда; запускается игра по-прежнему своим файлом."),
-               7000)
+        if self.KIND == "xbox" and port.get("ms_id"):
+            text = ("Описание и скриншоты — по-прежнему из магазина Microsoft, а трейлер, оценки и отзывы — из Steam. "
+                    "Обложка, фон и логотип остаются прежними.")
+        else:
+            text = self.T.get("steam_linked",
+                              "Описание, оценки и отзывы — оттуда; запускается игра по-прежнему своим файлом.")
+        notify("success", self.win, "Игра связана со Steam", f"«{port['name']}» → «{choice['name']}». {text}", 7000)
 
     def unlink_steam(self, port):
         if not port or not port.get("appid"):
@@ -14696,7 +15200,13 @@ class NativePortsPage(QWidget):
         self.win.portsChanged.emit()
         if self.page.port is port:
             self.page.show_port(port, keep_origin=True)
-        notify("success", self.win, "Игра отвязана от Steam", f"«{port['name']}»: описание теперь из Википедии.")
+        if self.KIND == "xbox" and port.get("ms_id"):
+            text = "описание и скриншоты — из магазина Microsoft; трейлера и отзывов Steam больше нет."
+        elif self.KIND == "xbox":
+            text = "описание — из магазина Microsoft, если игра там найдётся, иначе из Википедии."
+        else:
+            text = "описание теперь из Википедии."
+        notify("success", self.win, "Игра отвязана от Steam", f"«{port['name']}»: {text}")
 
     def _move_cover(self, old, new, port):
         """Обложки хранятся по названию — переименовали игру, переносим и обложку (если она только её)."""
@@ -14811,12 +15321,13 @@ class NativePortsPage(QWidget):
     def mark_completed(self, port):
         if not port or port.get("completed_at"):
             return
-        if not confirm(self.win, "Отметить пройденной?",
-                       f"«{port['name']}» останется в списке — с наигранным временем и заметками, но из рулетки уйдёт, "
-                       "а вместо «Играть» будет «Пройдена». Файлы на диске программа не трогает: удалить игру можно "
-                       "самим, когда захотите.\n\nСнова сыграть — «Вернуть в игру».", "Пройдена"):
+        when = ask_completed(self.win, port["name"],
+                             "Останется в списке — с наигранным временем и заметками, но из общей рулетки уйдёт "
+                             "(в коллекциях крутится, как и раньше), а вместо «Играть» будет «Пройдена». Файлы "
+                             "на диске программа не трогает.\n\nСнова сыграть — «Вернуть в игру».")
+        if when is None:
             return
-        port["completed_at"] = int(time.time())
+        port["completed_at"] = when
         if not self.save():
             port.pop("completed_at", None)
             return
@@ -14839,6 +15350,22 @@ class NativePortsPage(QWidget):
     def _completed_changed(self):
         self.win.portsChanged.emit()
         self.win.rouletteChanged.emit()  # барабан, «Крутить ещё» и счётчик игр рулетки
+
+    # --- Игра XBOX: магазин Microsoft ---
+    def link_msstore(self, port):
+        """Выбрать игру в магазине Microsoft — её описание, скриншоты и трейлеры появятся на странице игры."""
+        if not port or self.KIND != "xbox":
+            return
+        dialog = MsStoreDialog(self.win, port["name"])
+        if not dialog.exec() or not dialog.chosen:
+            return
+        port["ms_id"], port["ms_query"] = dialog.chosen["id"], port["name"]
+        if not self.save():
+            return
+        core.log.info("«%s»: связана с магазином Microsoft вручную (%s)", port["name"], port["ms_id"])
+        if self.page.port is port:
+            self.page.show_port(port, keep_origin=True)
+        notify("success", self.win, "Связано с магазином Microsoft", f"«{port['name']}» — {dialog.chosen['name']}.")
 
     def check_updates(self, force=False, quiet=False, only=None):
         """Спросить GitHub о новых версиях. quiet — без уведомления «всё актуально» (при запуске программы)."""
@@ -15887,14 +16414,33 @@ class XboxEditDialog(MessageBoxBase):
         self.viewLayout.addWidget(self.suggestions)
         self.linked = plain_label("", self, caption=True)
         self.viewLayout.addWidget(self.linked)
+        # Магазин Microsoft: ссылка на игру с xbox.com — описание и скриншоты оттуда, название остаётся вашим
+        self.ms_id = game.get("ms_id") or None
+        self.ms_edit = LineEdit(self)
+        self.ms_edit.setPlaceholderText("Ссылка на игру с xbox.com — описание и скриншоты будут оттуда")
+        self.ms_edit.setClearButtonEnabled(True)
+        if self.ms_id:
+            self.ms_edit.setText(f"https://www.xbox.com/ru-RU/games/store/-/{self.ms_id}")
+        self.ms_edit.textChanged.connect(self._on_ms_text)
+        self.ms_find = PushButton("Найти", self, FIF.SEARCH)
+        self.ms_find.setToolTip("Поиск по названию в магазине Microsoft (знает не все игры — надёжнее ссылка)")
+        self.ms_find.clicked.connect(self._find_ms)
+        ms_row = QHBoxLayout()
+        ms_row.addWidget(self.ms_edit, 1)
+        ms_row.addWidget(self.ms_find)
+        self.viewLayout.addLayout(ms_row)
+        self.ms_label = plain_label("", self, caption=True)
+        self.viewLayout.addWidget(self.ms_label)
+        self._on_ms_text(self.ms_edit.text())
         self.game_pass_box = CheckBox("Game Pass — игра из подписки", self)
         self.game_pass_box.setChecked(bool(game.get("game_pass")))
         self.game_pass_box.setToolTip("На обложке появится зелёная рамка «GAME PASS»")
         self.viewLayout.addWidget(self.game_pass_box)
         self.viewLayout.addWidget(plain_label(
             "Игры XBOX на ПК не запускаются: список — для рулетки, коллекций, заметок и отметки «Пройдена». "
-            "Обложки, фоны и логотипы — из SteamGridDB по названию; описание — из Steam, если выбрать игру "
-            "в подсказках, или из Википедии.", self, caption=True))
+            "Обложки, фоны и логотипы — из SteamGridDB по вашему названию. Описание и скриншоты — из магазина "
+            "Microsoft по ссылке, из Steam (выберите игру в подсказках) или из Википедии. Связать со Steam можно "
+            "и потом, на странице игры, — оформление останется прежним.", self, caption=True))
         self.status = plain_label("", self, caption=True)
         self.status.setTextColor(*WARNING_TEXT)
         self.status.hide()
@@ -15908,6 +16454,22 @@ class XboxEditDialog(MessageBoxBase):
         self._linked_before = bool(game.get("appid"))
         self._show_linked()
         QTimer.singleShot(0, self.name_edit.setFocus)
+
+    def _on_ms_text(self, text):
+        text = text.strip()
+        self.ms_id = core.msstore_id_from_text(text) if text else None
+        if self.ms_id:
+            self.ms_label.setText(f"Магазин Microsoft: игра {self.ms_id} — описание и скриншоты будут оттуда, "
+                                  "название — ваше.")
+        elif text:
+            self.ms_label.setText("В ссылке нет номера игры — откройте игру на xbox.com и скопируйте адрес страницы.")
+        else:
+            self.ms_label.setText("Игры нет в Steam или там другое издание — вставьте ссылку на неё с xbox.com.")
+
+    def _find_ms(self):
+        dialog = MsStoreDialog(self.window(), core.title_name(self.name_edit.text()) or self.ms_edit.text())
+        if dialog.exec() and dialog.chosen:
+            self.ms_edit.setText(f"https://www.xbox.com/ru-RU/games/store/-/{dialog.chosen['id']}")
 
     def _show_linked(self, name=""):
         if self.appid:
@@ -15936,7 +16498,12 @@ class XboxEditDialog(MessageBoxBase):
             self.status.setText("Впишите название игры.")
             self.status.show()
             return
-        self.result_game = {"name": name, "game_pass": self.game_pass_box.isChecked(), "appid": self.appid}
+        if self.ms_edit.text().strip() and not self.ms_id:
+            self.status.setText("Ссылка на магазин Microsoft без номера игры — поправьте её или очистите поле.")
+            self.status.show()
+            return
+        self.result_game = {"name": name, "game_pass": self.game_pass_box.isChecked(), "appid": self.appid,
+                            "ms_id": self.ms_id}
         self.accept()
 
 
@@ -15957,8 +16524,8 @@ class XboxGamesPage(NativePortsPage):
         "empty_title": "Игры, купленные на Xbox",
         "empty_text": "Добавьте игры с консоли по названию — их можно крутить в рулетке вместе с остальными, "
                       "собирать в коллекции, вести заметки и отмечать пройденными. Игры из подписки — с отметкой "
-                      "Game Pass: на обложке будет зелёная рамка. Описание, скриншоты и трейлер — из Steam, если игра "
-                      "есть и там; обложки — из SteamGridDB.",
+                      "Game Pass: на обложке будет зелёная рамка. Описание и скриншоты — из магазина Microsoft (по "
+                      "ссылке с xbox.com) или из Steam; трейлер и отзывы — из Steam; обложки — из SteamGridDB.",
         "root_button": "",
         "add_button": "Добавить игру",
         "add_title": "Добавить игру XBOX",
@@ -15974,11 +16541,12 @@ class XboxGamesPage(NativePortsPage):
         "removed": "Убрано игр: {n}",
         "remove_confirm": "{names} — игр: {n}. На консоли с ними ничего не случится.",
         "remove_tip": "Убрать из списка программы — на консоли игра останется",
-        "edit_tip": "Название, отметка Game Pass и игра в Steam",
+        "edit_tip": "Название, отметка Game Pass, ссылка на магазин Microsoft и игра в Steam",
         "not_launched": "",
         "back": "К играм XBOX",
         "steam_hint": "Программа найдёт игру в магазине Steam (многие игры Xbox есть и там) и возьмёт оттуда "
-                      "описание, оценки, отзывы, скриншоты и трейлер. Ключ и вход для поиска не нужны.",
+                      "трейлер, оценки и отзывы, а если игра не связана с магазином Microsoft — ещё описание и "
+                      "скриншоты. Ключ и вход для поиска не нужны.",
         "steam_linked": "Описание, скриншоты, трейлер и отзывы — оттуда.",
     }
 
@@ -16011,16 +16579,20 @@ class XboxGamesPage(NativePortsPage):
         if any(core.clean_name(g["name"]).casefold() == key for g in self.lib.ports):
             notify("info", self.win, self.T["already"], f"«{result['name']}»")
             return
-        port = self.lib.add(result["name"], "", "", game_pass=result["game_pass"],
-                            **({"appid": result["appid"]} if result["appid"] else {}))
+        extra = {"appid": result["appid"]} if result["appid"] else {}
+        if result.get("ms_id"):
+            extra.update(ms_id=result["ms_id"], ms_query=result["name"])
+        port = self.lib.add(result["name"], "", "", game_pass=result["game_pass"], **extra)
         if not self.save():
             self.lib.remove(port)
             return
-        core.log.info("%s: добавлена «%s»%s%s", self.T["title"], port["name"],
+        core.log.info("%s: добавлена «%s»%s%s%s", self.T["title"], port["name"],
                       " (Game Pass)" if port["game_pass"] else "",
+                      f", магазин Microsoft {port['ms_id']}" if port.get("ms_id") else "",
                       f", связана со Steam ({port['appid']})" if port.get("appid") else "")
         self.win.portsChanged.emit()
         notify("success", self.win, "Игра добавлена", f"«{port['name']}». Обложка скачивается." + (
+            " Описание и скриншоты — из магазина Microsoft." if port.get("ms_id") else
             " Описание, скриншоты и трейлер — из Steam." if port.get("appid") else ""), 4000)
 
     def edit(self, port):
@@ -16037,6 +16609,12 @@ class XboxGamesPage(NativePortsPage):
             self._move_cover(port["name"], name, port)
             port["name"] = name
         port["game_pass"] = result["game_pass"]
+        if result.get("ms_id") != port.get("ms_id"):
+            if result.get("ms_id"):
+                port.update(ms_id=result["ms_id"], ms_query=port["name"])
+            else:  # ссылку стёрли — магазин Microsoft больше не спрашиваем, пока не найдут снова
+                port.pop("ms_id", None)
+                port["ms_query"] = port["name"]
         relinked = bool(result["appid"]) and result["appid"] != port.get("appid")
         if relinked:
             port["appid"] = result["appid"]
@@ -16044,7 +16622,7 @@ class XboxGamesPage(NativePortsPage):
             return
         core.log.info("%s: «%s» изменена%s", self.T["title"], port["name"],
                       f", связана со Steam ({port['appid']})" if relinked else "")
-        if relinked:
+        if relinked and not port.get("ms_id"):
             self.win.covers.forget(port["name"])  # с номером в Steam найдутся и картинки Steam
         self.win.portsChanged.emit()
         if self.page.port is port:
@@ -17968,12 +18546,11 @@ class MainWindow(FluentWindow):
 
     def roulette_games(self):
         """Игры для барабана — по выбору рядом с «Крутить». В списке те же словари, что в играх и портах.
-        Убранные из рулетки сюда не попадают (кроме коллекций: там крутятся все их игры), а игры Steam — ещё
-        и по фильтрам, если они включены. Пройденные порты и дисковые игры не крутятся нигде: запускать их нечем —
-        вернули в игру, снова крутятся (а убранные вручную так и остаются убранными)."""
+        Убранные из рулетки и пройденные (кубок — у игр всех разделов) сюда не попадают, кроме коллекций: там
+        крутятся все их игры. Игры Steam — ещё и по фильтрам, если они включены."""
         pool = self.roulette_pool()
         if pool.startswith("col:"):
-            return [g for g in self.collection_games(self.collections.find(pool[4:])) if not g.get("completed_at")]
+            return list(self.collection_games(self.collections.find(pool[4:])))
         lists = self.pool_lists()
         games = []
         for source in pool.split("+"):
