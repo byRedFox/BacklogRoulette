@@ -38,7 +38,8 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog, QFrame, QGraphicsOpacityEffect,
                                QGraphicsScene, QGraphicsView, QGridLayout, QHBoxLayout, QLabel, QLayout,
                                QListView, QListWidget, QListWidgetItem, QMenu, QSizePolicy, QStyle,
-                               QStyledItemDelegate, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QStyledItemDelegate, QStyleOptionViewItem, QStackedWidget, QSystemTrayIcon, QVBoxLayout,
+                               QWidget)
 from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, ComboBox, FluentIcon as FIF, InfoBar,
                             IndeterminateProgressBar, InfoBarPosition, LineEdit, ListWidget, MessageBox,
                             MessageBoxBase, RadioButton,
@@ -88,6 +89,180 @@ def _paint_outlined_button(self, event):
 
 
 TransparentPushButton.paintEvent = _paint_outlined_button
+
+# Значки Fluent (на кнопках, в меню, в боковой панели) библиотека при каждой перерисовке заново читает и разбирает
+# из SVG-файла — замер: ~15 тыс. раз за полминуты. Разобранный значок запоминаем и только рисуем: вид тот же
+# (рисуется так же, векторно), а работы при прокрутке и открытии меню — в разы меньше
+try:
+    from PySide6.QtSvg import QSvgRenderer
+    from qfluentwidgets.common import icon as _fluent_icon_module
+
+    _svg_renderers = OrderedDict()
+
+    def _draw_svg_icon_cached(icon, painter, rect):
+        try:
+            renderer = _svg_renderers.get(icon)
+        except TypeError:  # QByteArray и другие нехэшируемые — без запоминания, как в библиотеке
+            QSvgRenderer(icon).render(painter, QRectF(rect))
+            return
+        if renderer is None:
+            renderer = QSvgRenderer(icon)
+            _svg_renderers[icon] = renderer
+            if len(_svg_renderers) > 512:  # разных значков в программе меньше сотни; запас — на цвета и темы
+                _svg_renderers.popitem(last=False)
+        renderer.render(painter, QRectF(rect))
+
+    if callable(getattr(_fluent_icon_module, "drawSvgIcon", None)):
+        _fluent_icon_module.drawSvgIcon = _draw_svg_icon_cached
+
+    # Перекрашенный значок (цвет, заливка) библиотека каждый раз заново собирает из XML — замер: ~1,4 мс на значок,
+    # почти 3 с за минуту. Готовый текст SVG для того же файла и цвета запоминаем
+    _orig_write_svg = getattr(_fluent_icon_module, "writeSvg", None)
+    _written_svgs = OrderedDict()
+
+    def _write_svg_cached(iconPath, indexes=None, **attributes):
+        try:
+            key = (iconPath, tuple(indexes) if indexes else None, tuple(sorted(attributes.items())))
+            hash(key)
+        except TypeError:
+            return _orig_write_svg(iconPath, indexes, **attributes)
+        svg = _written_svgs.get(key)
+        if svg is None:
+            svg = _orig_write_svg(iconPath, indexes, **attributes)
+            _written_svgs[key] = svg
+            if len(_written_svgs) > 512:
+                _written_svgs.popitem(last=False)
+        return svg
+
+    if callable(_orig_write_svg):
+        _fluent_icon_module.writeSvg = _write_svg_cached
+
+    # QIcon из значка Fluent (пункты меню, кнопки) — тоже каждый раз заново из файла; одинаковый — один на всех
+    from qfluentwidgets import Theme as _Theme
+
+    _FluentIconBase = getattr(_fluent_icon_module, "FluentIconBase", None)
+    _orig_fluent_icon = getattr(_FluentIconBase, "icon", None)
+    _fluent_qicons = OrderedDict()
+
+    def _fluent_icon_cached(self, theme=_Theme.AUTO, color=None):
+        try:
+            key = (self.path(theme), QColor(color).name(QColor.HexArgb) if color is not None else None)
+        except Exception:  # чужой значок со своим path — как в библиотеке
+            return _orig_fluent_icon(self, theme, color)
+        icon = _fluent_qicons.get(key)
+        if icon is None:
+            icon = _orig_fluent_icon(self, theme, color)
+            _fluent_qicons[key] = icon
+            if len(_fluent_qicons) > 512:
+                _fluent_qicons.popitem(last=False)
+        return icon
+
+    if callable(_orig_fluent_icon):
+        _FluentIconBase.icon = _fluent_icon_cached
+except ImportError:
+    pass
+
+# Контекстные меню открываются сразу, без анимации выезда: Fluent «выдвигает» меню кадр за кадром, и поверх
+# окна с акриловым фоном каждый кадр дорогой — меню появлялось рывком. Вид меню (скругление, тень) тот же.
+# В новых версиях библиотеки выезд задаёт aniType, а не ani, — выключаем оба
+try:
+    from qfluentwidgets import MenuAnimationType as _MenuAnimationType
+    _MENU_NO_ANIMATION = _MenuAnimationType.NONE
+except (ImportError, AttributeError):
+    _MENU_NO_ANIMATION = None
+_round_menu_exec = RoundMenu.exec
+
+
+def _round_menu_exec_instant(self, pos, ani=True, aniType=None, *args, **kwargs):
+    if _MENU_NO_ANIMATION is None:
+        return _round_menu_exec(self, pos, False, *args, **kwargs)
+    return _round_menu_exec(self, pos, False, _MENU_NO_ANIMATION, *args, **kwargs)
+
+
+RoundMenu.exec = _round_menu_exec_instant
+
+
+def _artwork_with_image(game, kind, key):
+    """Фон или логотип игры (см. core.get_artwork) — сразу распакованный из файла, в фоновом потоке.
+    QImage можно создавать вне главного потока; в главном из него только делается QPixmap — это быстро."""
+    path = core.get_artwork(game, kind, key)
+    image = _art_image(path) if path else QImage()
+    if path and not image.isNull():
+        with _art_lock:
+            _art_last[_art_game_key(game, kind)] = path
+    return path, image
+
+
+# Фоны и логотипы последних открытых игр — в памяти: открыли игру снова — картинка на месте сразу, без серого
+# кадра, пока она распаковывается. Ключ — файл и время его изменения: сменили картинку — распакуется заново
+ART_MEMORY = 24
+_art_lock = threading.Lock()
+_art_images = OrderedDict()   # (путь, mtime) → QImage
+_art_last = {}                # (игра, вид) → путь к последней показанной картинке
+_backdrops = OrderedDict()    # (путь, mtime) → готовая подложка окна (core.make_backdrop)
+
+
+def _art_game_key(game, kind):
+    return kind, game.get("name"), game.get("appid"), game.get("ms_id")
+
+
+def _file_stamp(path):
+    try:
+        return path, os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def _remember(cache, key, value):
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > ART_MEMORY:
+        cache.popitem(last=False)
+
+
+def _art_image(path):
+    stamp = _file_stamp(path)
+    if stamp is None:
+        return QImage()
+    with _art_lock:
+        image = _art_images.get(stamp)
+        if image is not None:
+            _art_images.move_to_end(stamp)
+            return image
+    image = QImage(path)
+    if not image.isNull():
+        with _art_lock:
+            _remember(_art_images, stamp, image)
+    return image
+
+
+def _remembered_art(game, kind):
+    """(путь, QImage) фона или логотипа, уже распакованного в этот запуск, — или None."""
+    with _art_lock:
+        path = _art_last.get(_art_game_key(game, kind))
+    stamp = _file_stamp(path) if path else None
+    if stamp is None:
+        return None
+    with _art_lock:
+        image = _art_images.get(stamp)
+    return (path, image) if image is not None else None
+
+
+def _backdrop_remembering(path):
+    result = core.make_backdrop(path)
+    stamp = _file_stamp(path) if path else None
+    if stamp is not None and result is not None:
+        with _art_lock:
+            _remember(_backdrops, stamp, result)
+    return result
+
+
+def _remembered_backdrop(path):
+    stamp = _file_stamp(path) if path else None
+    if stamp is None:
+        return None
+    with _art_lock:
+        return _backdrops.get(stamp)
 
 # Окна поверх программы (подключение к Steam, импорт, вопросы) — это затемнение на всё окно, и оно закрывает
 # заголовок с крестиком. Поэтому заголовок поднимается над затемнением, а окно программы можно таскать и за само
@@ -158,7 +333,7 @@ except ImportError:
 
 import core
 
-__version__ = "2.8.0"
+__version__ = "2.8.1"
 APP_NAME = "Backlog Roulette"
 APP_ID = "byRedFox.BacklogRoulette"  # для Windows: своя иконка и группа на панели задач
 AUTHOR = "Sergey Tsepa"
@@ -6733,8 +6908,15 @@ class GamePage(QWidget):
         self.scroll.verticalScrollBar().setValue(0)
 
         key = core.griddb_key()
+        self._art_shown = {}
         for kind in core.ART_KINDS:
-            self._run(core.get_artwork, (dict(game), kind, key), lambda path, k=kind: self._on_art(k, path))
+            # Эту игру уже открывали — фон и логотип сразу из памяти, без серого кадра; файл всё равно
+            # проверяется в фоне (вдруг картинку сменили), а распаковка из файла — тоже в фоне
+            cached = _remembered_art(game, kind)
+            if cached:
+                self._on_art(kind, *cached)
+            self._run(_artwork_with_image, (dict(game), kind, key),
+                      lambda result, k=kind: self._on_art(k, *result))
         self._run(core.find_animated_hero, (dict(game), key), self._on_animated_hero)
 
         if game.get("appid"):
@@ -6780,15 +6962,30 @@ class GamePage(QWidget):
             worker.failed.connect(lambda message: token == self._token and on_fail(message))
         worker.start()
 
-    def _on_art(self, kind, path):
+    def _on_art(self, kind, path, image=None):
         if kind == "hero":
             self._timing_mark("фон")
-        pixmap = QPixmap.fromImage(QImage(path)) if path else QPixmap()  # файл мог смениться под тем же именем
+        if image is None:  # картинку не распаковали заранее (выбор другого фона/логотипа) — как раньше
+            image = QImage(path) if path else QImage()  # файл мог смениться под тем же именем
+        elif image.isNull():
+            return
+        else:
+            shown = getattr(self, "_art_shown", None)
+            if shown is not None:  # уже показали её же из памяти при открытии — второй раз не ставим
+                mark = (path, image.cacheKey())
+                if shown.get(kind) == mark:
+                    return
+                shown[kind] = mark
+        pixmap = QPixmap.fromImage(image) if not image.isNull() else QPixmap()
         if pixmap.isNull():
             return
         if kind == "hero":
             self.header.set_hero(pixmap)
-            self._run(core.make_backdrop, (path,), self._on_backdrop)
+            backdrop = _remembered_backdrop(path)
+            if backdrop is not None:
+                self._on_backdrop(backdrop)
+            else:
+                self._run(_backdrop_remembering, (path,), self._on_backdrop)
         else:
             self.header.set_logo(pixmap)
 
@@ -8872,9 +9069,15 @@ class CoverTileDelegate(QStyledItemDelegate):
     FRAME_ROLE = Qt.UserRole + 20
     FRAME_BAND = 20  # высота плашки с надписью
 
+    # Готовые картинки плиток (обложка со скруглением, рамка, название, значки) — в памяти не больше стольких байт.
+    # Видимых плиток ~40–60, а прокрученных туда-обратно — несколько сотен: 96 МБ хватает с запасом
+    TILE_BUDGET = 96 * 1024 * 1024
+
     def __init__(self, thumbs, parent=None):
         super().__init__(parent)
         self.thumbs = thumbs
+        self._tiles = OrderedDict()  # ключ плитки → QPixmap (см. _tile_key)
+        self._tiles_bytes = 0
         if isinstance(parent, QListView):  # плитки — ровно по ширине вкладки, без пустой полосы справа
             self.grid_fit = GridFit(parent, self.sizeHint(None, None))
 
@@ -8882,24 +9085,78 @@ class CoverTileDelegate(QStyledItemDelegate):
         return QSize(self.COVER.width() + 2 * self.PAD, self.COVER.height() + self.TEXT_H + 2 * self.PAD)
 
     def paint(self, painter, option, index):
+        """Плитка рисуется один раз в готовую картинку — при прокрутке она только переносится на экран.
+        Заново — лишь фон наведения и рамка выбора: они меняются от движения мыши и щелчков."""
         name = index.data(Qt.UserRole) or ""
         dark = isDarkTheme()
         selected = bool(option.state & QStyle.State_Selected)
         hover = bool(option.state & QStyle.State_MouseOver)
         rect = QRectF(option.rect)
         painter.save()
-        painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        painter.setRenderHint(QPainter.Antialiasing)
         if selected or hover:
             painter.setPen(Qt.NoPen)
             alpha = (22 if selected else 12) if dark else (14 if selected else 8)
             painter.setBrush(QColor(255, 255, 255, alpha) if dark else QColor(0, 0, 0, alpha))
             painter.drawRoundedRect(rect.adjusted(2, 2, -2, -2), 10, 10)
+        pixmap = self.thumbs.get(name)
+        ratio = painter.device().devicePixelRatioF() if painter.device() else 1.0
+        painter.drawPixmap(option.rect.topLeft(), self._tile(option, index, name, pixmap, dark, ratio))
+        if selected:
+            cover = QRectF(rect.x() + (rect.width() - self.COVER.width()) / 2, rect.y() + self.PAD,
+                           self.COVER.width(), self.COVER.height())
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(themeColor(), 3))
+            painter.drawRoundedRect(cover.adjusted(-1.5, -1.5, 1.5, 1.5), 9, 9)
+        painter.restore()
 
+    def tile_extra_key(self, index):
+        """Что ещё (кроме обложки, рамки и названия) рисуется в готовой плитке — для ключа кэша (у портов —
+        кубок и стрелка обновления)."""
+        return None
+
+    def _tile_key(self, option, index, name, pixmap, dark, ratio):
+        if isinstance(pixmap, QPixmap):
+            cover = pixmap.cacheKey()  # обложку сменили — у новой картинки другой ключ, плитка нарисуется заново
+        else:
+            cover = "none" if pixmap is None else "loading"
+        return (name, cover, dark, option.rect.width(), option.rect.height(), option.font.key(), round(ratio, 3),
+                repr(index.data(self.FRAME_ROLE)), themeColor().name(), repr(self.tile_extra_key(index)))
+
+    def _tile(self, option, index, name, pixmap, dark, ratio):
+        key = self._tile_key(option, index, name, pixmap, dark, ratio)
+        tile = self._tiles.get(key)
+        if tile is not None:
+            self._tiles.move_to_end(key)
+            return tile
+        width, height = option.rect.width(), option.rect.height()
+        tile = QPixmap(max(1, round(width * ratio)), max(1, round(height * ratio)))
+        tile.setDevicePixelRatio(ratio)
+        tile.fill(Qt.transparent)
+        local = QStyleOptionViewItem(option)
+        local.rect = QRect(0, 0, width, height)  # та же плитка, но в своих координатах — от левого верхнего угла
+        tile_painter = QPainter(tile)
+        try:
+            self.paint_tile(tile_painter, local, index, name, pixmap, dark)
+        finally:
+            tile_painter.end()
+        size = tile.width() * tile.height() * 4
+        self._tiles[key] = tile
+        self._tiles_bytes += size
+        while self._tiles_bytes > self.TILE_BUDGET and len(self._tiles) > 1:
+            _old_key, old = self._tiles.popitem(last=False)
+            self._tiles_bytes -= old.width() * old.height() * 4
+        return tile
+
+    def paint_tile(self, painter, option, index, name, pixmap, dark):
+        """Неизменная часть плитки — обложка, её рамка и название; option.rect — от (0, 0)."""
+        rect = QRectF(option.rect)
+        painter.save()
+        painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         cover = QRectF(rect.x() + (rect.width() - self.COVER.width()) / 2, rect.y() + self.PAD,
                        self.COVER.width(), self.COVER.height())
         path = QPainterPath()
         path.addRoundedRect(cover, 8, 8)
-        pixmap = self.thumbs.get(name)
         painter.save()
         painter.setClipPath(path)
         if isinstance(pixmap, QPixmap):
@@ -8916,11 +9173,8 @@ class CoverTileDelegate(QStyledItemDelegate):
         if frame:
             self._paint_frame(painter, option, cover, frame)
         painter.restore()
-        painter.setBrush(Qt.NoBrush)
-        if selected:
-            painter.setPen(QPen(themeColor(), 3))
-            painter.drawRoundedRect(cover.adjusted(-1.5, -1.5, 1.5, 1.5), 9, 9)
-        elif not frame:
+        if not frame:  # тонкая кромка; рамку выбора paint() рисует поверх неё
+            painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(QColor(255, 255, 255, 40) if dark else QColor(0, 0, 0, 30), 1))
             painter.drawPath(path)
 
@@ -13207,8 +13461,12 @@ class PortTileDelegate(CoverTileDelegate):
     UPDATE_ROLE = Qt.UserRole + 2
     COMPLETED_ROLE = Qt.UserRole + 12
 
-    def paint(self, painter, option, index):
-        super().paint(painter, option, index)
+    def tile_extra_key(self, index):
+        return bool(index.data(self.COMPLETED_ROLE)), bool(index.data(self.UPDATE_ROLE))
+
+    def paint_tile(self, painter, option, index, name, pixmap, dark):
+        """Кубок и стрелка обновления — тоже часть готовой плитки (см. tile_extra_key)."""
+        super().paint_tile(painter, option, index, name, pixmap, dark)
         if index.data(self.COMPLETED_ROLE):
             self._paint_trophy(painter, option)
         if not index.data(self.UPDATE_ROLE):
@@ -13513,8 +13771,17 @@ class PortPage(QWidget):
         self.update()
         self.scroll.verticalScrollBar().setValue(0)
         key = core.griddb_key()
+        self._art_shown = {}
         for kind in core.ART_KINDS:
-            self._run(core.get_artwork, (dict(port), kind, key), lambda path, k=kind: self._on_art(k, path))
+            # Эту игру уже открывали — фон и логотип сразу из памяти, без серого кадра; фон всё равно
+            # проверяется в фоне (вдруг картинку сменили) — та же картинка второй раз не ставится
+            cached = _remembered_art(port, kind)
+            if cached:
+                self._on_art(kind, *cached)
+            # Фон (1920 px) и логотип распаковываются из файла в фоне — раньше это делалось в главном потоке,
+            # и страница дёргалась при каждом открытии, даже когда картинки уже лежат в кэше
+            self._run(_artwork_with_image, (dict(port), kind, key),
+                      lambda result, k=kind: self._on_art(k, *result))
         about = port.get("about") or {}
         if port.get("repo") and time.time() - (about.get("fetched") or 0) > self.ABOUT_TTL:
             self._run(core.fetch_port_about, (port["repo"],), self._on_about,
@@ -13543,12 +13810,10 @@ class PortPage(QWidget):
             elif self.ports_page.KIND == "xbox" and port.get("ms_id"):  # связана с магазином Microsoft
                 self._run(core.msstore_details, (port["ms_id"],), self._on_ms_details,
                           lambda message: self._on_ms_details(None, message))
-            elif self.ports_page.KIND == "xbox" and port.get("ms_query") != port["name"]:
-                # Ещё не искали в магазине Microsoft под этим названием — ищем точное совпадение
-                name = port["name"]
-                self._run(core.msstore_match, (name,), lambda found: self._on_ms_match(name, found),
-                          lambda message: self._on_ms_match(name, None, message))
             else:
+                # Без привязки — описание из Википедии. Сама программа игру с магазином Microsoft больше не
+                # связывает (раньше искала точное совпадение названия): связь подменяла уже настроенные описание
+                # и картинки. Связать — только самому: «Найти в магазине Microsoft»
                 self._load_wiki()
         show_notes_count(self.notes_button, port)
         self.refresh()
@@ -13561,13 +13826,28 @@ class PortPage(QWidget):
             worker.failed.connect(lambda message: token == self._token and on_fail(message))
         worker.start()
 
-    def _on_art(self, kind, path):
-        pixmap = QPixmap.fromImage(QImage(path)) if path else QPixmap()  # файл мог смениться под тем же именем
+    def _on_art(self, kind, path, image=None):
+        if image is None:  # картинку не распаковали заранее (выбор другого фона/логотипа) — как раньше
+            image = QImage(path) if path else QImage()  # файл мог смениться под тем же именем
+        elif image.isNull():
+            return
+        else:
+            shown = getattr(self, "_art_shown", None)
+            if shown is not None:  # уже показали её же из памяти при открытии — второй раз не ставим
+                mark = (path, image.cacheKey())
+                if shown.get(kind) == mark:
+                    return
+                shown[kind] = mark
+        pixmap = QPixmap.fromImage(image) if not image.isNull() else QPixmap()
         if pixmap.isNull():
             return
         if kind == "hero":
             self.header.set_hero(pixmap)
-            self._run(core.make_backdrop, (path,), self._on_backdrop)
+            backdrop = _remembered_backdrop(path)
+            if backdrop is not None:
+                self._on_backdrop(backdrop)
+            else:
+                self._run(_backdrop_remembering, (path,), self._on_backdrop)
         else:
             self.header.set_logo(pixmap)
 
@@ -14777,11 +15057,26 @@ class NativePortsPage(QWidget):
         escape = QShortcut(QKeySequence(Qt.Key_Escape), self)
         escape.setContext(Qt.WidgetWithChildrenShortcut)
         escape.activated.connect(self._on_escape)
+        self.win.portsChanged.connect(self._remember_art_source)
         self.win.portsChanged.connect(self.refresh)
         self.win.covers.coverReady.connect(self.cover_changed)
         view = core.load_settings().get(f"{self.LIBRARY}_view", "grid")
         self.set_view(view if view in ("list", "grid") else "grid", save=False)
+        self._remember_art_source()
         self.refresh()
+
+    def _remember_art_source(self):
+        """Игра XBOX, связанная со Steam (и ещё не с магазином Microsoft), — оформление по номеру Steam, его же
+        выбирали стрелками. Отметка art_steam: потом связали с магазином Microsoft — фон и логотип прежние.
+        Связали со Steam игру, которая уже из магазина, — отметки нет: оформление по названию, как было
+        (см. core.art_identity). Отметка сохранится в файл вместе со следующим изменением списка."""
+        if self.KIND != "xbox":
+            return
+        for port in self.lib.ports:
+            if not port.get("appid"):
+                port.pop("art_steam", None)
+            elif not port.get("ms_id"):
+                port["art_steam"] = True
 
     SORTS = ("name", "name_desc", "new", "old", "played", "recent")
 
@@ -15170,9 +15465,12 @@ class NativePortsPage(QWidget):
         if not accepted or not choice or not any(p is port for p in self.lib.ports):
             return
         old = port.get("appid")
+        old_art = port.pop("art_steam", None)  # новая связь со Steam — источник оформления решается заново
         port["appid"] = choice["appid"]
         if not self.save():
             port["appid"] = old
+            if old_art:
+                port["art_steam"] = old_art
             return
         core.log.info("«%s» (%s) связана со Steam: «%s» (%s)", port["name"], self.T["title"], choice["name"],
                       choice["appid"])
@@ -15193,8 +15491,11 @@ class NativePortsPage(QWidget):
         if not port or not port.get("appid"):
             return
         old = port.pop("appid")
+        old_art = port.pop("art_steam", None)
         if not self.save():
             port["appid"] = old
+            if old_art:
+                port["art_steam"] = old_art
             return
         core.log.info("«%s» (%s) отвязана от Steam", port["name"], self.T["title"])
         self.win.portsChanged.emit()
@@ -15359,6 +15660,8 @@ class NativePortsPage(QWidget):
         dialog = MsStoreDialog(self.win, port["name"])
         if not dialog.exec() or not dialog.chosen:
             return
+        if port.get("appid") and not port.get("ms_id"):
+            port["art_steam"] = True  # оформление уже по Steam (его и выбирали) — после связи остаётся прежним
         port["ms_id"], port["ms_query"] = dialog.chosen["id"], port["name"]
         if not self.save():
             return
