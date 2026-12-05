@@ -333,7 +333,7 @@ except ImportError:
 
 import core
 
-__version__ = "2.8.0"
+__version__ = "2.8.1"
 APP_NAME = "Backlog Roulette"
 APP_ID = "byRedFox.BacklogRoulette"  # для Windows: своя иконка и группа на панели задач
 AUTHOR = "Sergey Tsepa"

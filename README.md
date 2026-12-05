@@ -20,7 +20,7 @@
   ·
   <a href="#quick-start">Quick start</a>
   ·
-  <a href="#whats-new-in-280">What's new</a>
+  <a href="#whats-new-in-281">What's new</a>
 </p>
 
 ![Backlog Roulette showing a reel of Steam game covers](docs/screenshots/roulette-banishers.png)
@@ -66,15 +66,13 @@ Make a collection from games in different sections and select **Spin this collec
 
 ![An open collection of games the player would like to revisit](docs/screenshots/collection.png)
 
-## What's new in 2.8.0
+## What's new in 2.8.1
 
-- **Steam Families** works again. Games shared by your family show up in the list again after import or sync. Backlog Roulette asks Steam for them on the store's family management page in the built-in browser and doesn't read your sign-in cookies.
-- Steam games can be marked **Completed** too, from the game page or from the context menu in the list.
-- When you mark a game as completed in any section, choose **Today** or pick a date in the calendar.
-- **Spin this collection** now includes completed games. The main reel still skips them. Importing with **Replace my list** keeps completion marks.
-- Xbox games can get their description and screenshots from the Microsoft Store. Search by name or paste the game's xbox.com link. Microsoft Store videos aren't shown.
-- Link an Xbox game from the Microsoft Store to Steam to add the trailer, player reviews, Metacritic score, and press reviews from Steam. The description, screenshots, cover, and artwork stay as they are.
-- A screenshot you delete from the `screenshots` folder outside the app disappears from **Notes and Screenshots** right away, even with the window open, without a placeholder.
+- Backlog Roulette no longer links Xbox games to the Microsoft Store on its own. Earlier it linked a game whose name matched exactly, and that replaced the description and artwork you had already set up. To link a game, select **Find in Microsoft Store** yourself.
+- When you link an Xbox game that's already linked to Steam to the Microsoft Store, the background and logo you picked stay in place.
+- Lists and tiles scroll more smoothly, and context menus open instantly.
+- Game pages open without a gray frame: recently viewed backgrounds and logos stay in memory.
+- Screenshots and Microsoft Store pages you've already opened load from the `cache` folder instead of being downloaded again. Large screenshots are scaled down to 1920 pixels, and the cache removes old files by itself.
 
 ## Keys and settings
 
@@ -142,7 +140,7 @@ The build includes CTranslate2 and SentencePiece for local translation, which in
 | `steam_meta.json` | Steam genres, release years, and review data for roulette filters |
 | `covers/` | Game cover images named after the games |
 | `covers_checked.json` | Cover checks and manually selected covers |
-| `cache/` | Artwork, trailers, soundtrack images, translation model, and browser data |
+| `cache/` | Artwork, trailers, screenshots, public Microsoft Store data, soundtrack images, translation model, and browser data |
 | `steam_soundtracks.json` | Steam soundtrack metadata, game associations, and ownership |
 | `settings.json` | Encrypted API keys, Steam ID, and preferences |
 
@@ -158,4 +156,4 @@ The build includes CTranslate2 and SentencePiece for local translation, which in
 
 ## Version history
 
-See [GitHub Releases](https://github.com/byRedFox/BacklogRoulette/releases) for release downloads and the [Russian changelog](README.ru.md#история-версий) for detailed notes on versions 2.0 through 2.7.2.
+See [GitHub Releases](https://github.com/byRedFox/BacklogRoulette/releases) for release downloads and the [Russian changelog](README.ru.md#история-версий) for detailed notes on versions 2.0 through 2.8.0.
