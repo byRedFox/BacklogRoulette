@@ -5,6 +5,7 @@ import functools
 import hashlib
 import hmac
 import html
+import http.cookiejar
 import http.server
 import io
 import json
@@ -678,8 +679,23 @@ def save_cover_bytes(name, content):
     return path
 
 
+_http = threading.local()
+
+
+def _http_session():
+    """Одно соединение на поток: requests.get каждый раз заново разбирает файл сертификатов (~75 мс) и в это время
+    держит Python — интерфейс подвисает, пока в фоне качаются обложки. Сессия разбирает его один раз и держит
+    соединение с сервером открытым. Куки от серверов сессия не запоминает: каждый запрос — как раньше, без них."""
+    session = getattr(_http, "session", None)
+    if session is None:
+        session = requests.Session()
+        session.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+        _http.session = session
+    return session
+
+
 def fetch(url, **kwargs):
-    response = requests.get(url, timeout=REQUEST_TIMEOUT, **kwargs)
+    response = _http_session().get(url, timeout=REQUEST_TIMEOUT, **kwargs)
     response.raise_for_status()
     return response
 
@@ -2740,13 +2756,88 @@ def _profile_achievements(appid, steam_id):
     return mine
 
 
-def fetch_image(url):
-    """Картинка для карточки (скриншот, превью трейлера). None — не скачалась."""
+SHOTS_CACHE_LIMIT = 800  # скриншоты и превью трейлеров на диске — не больше стольких файлов (~150–250 МБ)
+_shots_lock = threading.Lock()
+
+
+def _shot_cache_path(url):
+    return os.path.join(CACHE_DIR, "shots", hashlib.sha256(url.encode("utf-8")).hexdigest()[:40] + ".img")
+
+
+def _prune_shots(folder):
+    """Старые скриншоты из кэша — прочь, когда их больше SHOTS_CACHE_LIMIT. Только файлы *.img в cache/shots."""
+    with _shots_lock:
+        try:
+            files = [e for e in os.scandir(folder) if e.is_file() and e.name.endswith(".img")]
+        except OSError:
+            return
+        if len(files) <= SHOTS_CACHE_LIMIT:
+            return
+        files.sort(key=lambda e: e.stat().st_mtime)
+        for entry in files[:len(files) - SHOTS_CACHE_LIMIT * 9 // 10]:
+            try:
+                os.remove(entry.path)
+            except OSError:
+                pass
+
+
+SHOT_MAX_WIDTH = 1920  # шире экрана скриншот не нужен даже во весь экран
+
+
+def _shrink_shot(data):
+    """Огромный скриншот (у магазина Microsoft бывают 4K PNG по нескольку МБ) — до 1920 px в JPG, здесь, в фоне.
+    Иначе его распаковка в главном потоке подвешивала страницу игры. Обычные картинки не трогаем."""
+    if not data or len(data) < 1_500_000:
+        return data
     try:
-        return fetch(url).content
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width <= SHOT_MAX_WIDTH:
+                return data
+            image = image.convert("RGB")
+            image.thumbnail((SHOT_MAX_WIDTH, SHOT_MAX_WIDTH * 4), Image.Resampling.LANCZOS)
+            out = io.BytesIO()
+            image.save(out, "JPEG", quality=90, optimize=True)
+            return out.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return data
+
+
+def fetch_image(url):
+    """Картинка для карточки (скриншот, превью трейлера). None — не скачалась.
+    Скачанное хранится в cache/shots: снова открыли ту же игру — картинки с диска, без скачивания (раньше каждый
+    раз качались заново, и страница подтормаживала, пока шла загрузка)."""
+    path = _shot_cache_path(url)
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        if data:
+            try:
+                os.utime(path)  # смотрели недавно — из кэша уйдёт последним
+            except OSError:
+                pass
+            return data
+    except OSError:
+        pass
+    try:
+        data = fetch(url).content
     except requests.RequestException as e:
         log.warning("Не удалось скачать картинку %s: %s", url, e)
         return None
+    data = _shrink_shot(data)
+    if data:
+        folder = os.path.dirname(path)
+        try:
+            os.makedirs(folder, exist_ok=True)
+            temp = f"{path}.{threading.get_ident()}.tmp"
+            with open(temp, "wb") as f:
+                f.write(data)
+            os.replace(temp, path)
+        except OSError as e:
+            log.info("Скриншот не сохранился в кэш: %s", e)
+        else:
+            if random.random() < 0.05:  # проверять размер кэша не на каждой картинке
+                _prune_shots(folder)
+    return data
 
 
 # --- Фон и логотип для страницы игры -------------------------------------------
@@ -2839,6 +2930,14 @@ def _blurred_cover_hero(game):
     cover = find_cover(game["name"])
     if not cover:
         return None
+    path = _art_path(game, "hero")[:-4] + "_blur.jpg"
+    # Уже размывали эту обложку — берём готовый файл: раньше размытие (уменьшение + Гаусс) делалось
+    # при каждом открытии страницы игры без своего фона
+    try:
+        if os.path.getmtime(path) >= os.path.getmtime(cover):
+            return path
+    except OSError:
+        pass
     image = Image.open(cover).convert("RGB")
     width = HERO_WIDTH // 2
     height = round(width * 620 / 1920)  # пропорции фонов Steam
@@ -2846,7 +2945,6 @@ def _blurred_cover_hero(game):
     top = max(0, (image.height - height) // 2)
     image = image.crop((0, top, width, top + height)).filter(ImageFilter.GaussianBlur(22))
     image = ImageEnhance.Brightness(image).enhance(0.8)
-    path = _art_path(game, "hero")[:-4] + "_blur.jpg"
     os.makedirs(os.path.dirname(path), exist_ok=True)
     image.save(path, quality=88)
     return path
@@ -8024,8 +8122,11 @@ def generate_sounds():
 # Оформление (обложка, фон, логотип) у такой игры — по её собственному названию, как при добавлении: номер Steam
 # для картинок не берём, иначе SteamGridDB подставил бы оформление другой игры
 def art_identity(game):
-    """Игра для поиска картинок: у игры XBOX из магазина Microsoft — без номера Steam."""
-    if isinstance(game, dict) and game.get("ms_id") and game.get("appid"):  # ms_id бывает только у игр XBOX
+    """Игра для поиска картинок: у игры XBOX из магазина Microsoft — без номера Steam.
+    Кроме игр, которые сначала связали со Steam, а потом с магазином (art_steam): их оформление уже выбрано по
+    номеру Steam — после связи с магазином фон и логотип остаются прежними."""
+    if (isinstance(game, dict) and game.get("ms_id") and game.get("appid")  # ms_id бывает только у игр XBOX
+            and not game.get("art_steam")):
         return {k: v for k, v in game.items() if k != "appid"}
     return game
 
@@ -8040,3 +8141,55 @@ def get_artwork(game, *args, **kwargs):  # noqa: F811 — та же функци
 
 def _griddb_game_id(game, *args, **kwargs):  # noqa: F811
     return _griddb_game_id_any(art_identity(game), *args, **kwargs)
+
+
+# --- Магазин Microsoft: карточка игры — один раз в сутки ---
+# Раньше карточка (описание, скриншоты) запрашивалась у магазина при каждом открытии страницы игры XBOX: около
+# секунды ожидания, и страница перестраивалась, когда ответ приходил. Теперь ответ хранится в памяти и в
+# cache/msstore/<код>.json — только то, что магазин и так показывает всем, без данных аккаунта
+MSSTORE_CACHE_DIR = os.path.join(CACHE_DIR, "msstore")
+MSSTORE_CACHE_TTL = 24 * 3600
+_msstore_memory = {}
+_msstore_lock = threading.Lock()
+_msstore_details_live = msstore_details
+
+
+def _msstore_cache_path(product_id):
+    product_id = str(product_id or "").upper()
+    if not re.fullmatch(r"[0-9A-Z]{12}", product_id):  # только код товара — никаких путей из данных
+        return None
+    return os.path.join(MSSTORE_CACHE_DIR, product_id + ".json")
+
+
+def msstore_details(product_id, *args, **kwargs):  # noqa: F811 — та же функция, но с запоминанием ответа
+    path = _msstore_cache_path(product_id)
+    if path is None or args or kwargs:
+        return _msstore_details_live(product_id, *args, **kwargs)
+    now = time.time()
+    with _msstore_lock:
+        cached = _msstore_memory.get(path)
+    if cached and now - cached[0] < MSSTORE_CACHE_TTL:
+        return json.loads(json.dumps(cached[1]))  # копия: страница может дописывать в карточку своё
+    try:
+        if now - os.path.getmtime(path) < MSSTORE_CACHE_TTL:
+            with open(path, encoding="utf-8") as f:
+                details = json.load(f)
+            if isinstance(details, dict) and details:
+                with _msstore_lock:
+                    _msstore_memory[path] = (os.path.getmtime(path), details)
+                return json.loads(json.dumps(details))
+    except (OSError, ValueError):
+        pass
+    details = _msstore_details_live(product_id)
+    if isinstance(details, dict) and details:
+        try:
+            os.makedirs(MSSTORE_CACHE_DIR, exist_ok=True)
+            temp = f"{path}.{threading.get_ident()}.tmp"
+            with open(temp, "w", encoding="utf-8") as f:
+                json.dump(details, f, ensure_ascii=False)
+            os.replace(temp, path)
+        except (OSError, TypeError, ValueError) as e:
+            log.info("Карточка магазина Microsoft не сохранилась в кэш: %s", e)
+        with _msstore_lock:
+            _msstore_memory[path] = (now, details)
+    return details
