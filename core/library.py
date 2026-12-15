@@ -45,12 +45,29 @@ class GameLibrary:
             return (f"Файл games.json повреждён ({e}). Он сохранён как "
                     f"{os.path.basename(broken_path)}, список начат заново.")
         self.games = [g for g in data if isinstance(g, dict) and g.get("name")]
-        if self._fix_escaped_names():
+        if self._fix_escaped_names() + self._drop_placeholders():
             try:
                 self.save()
             except OSError:
-                log.exception("Не удалось сохранить исправленные названия игр")
+                log.exception("Не удалось сохранить исправленный список игр")
         return None
+
+    def _drop_placeholders(self):
+        """До 2.8.2 синхронизация брала из семейной группы служебные приложения Steam без своего названия —
+        «ValveTestApp<номер>» (старые сборки, мультиплеерные части игр). В клиенте Steam их не видно, теперь
+        они в список не попадают (core.family_games_from_apps), а уже попавшие убираются здесь — один раз, вместе
+        с их обложками. Свои игры с обычными названиями это не задевает."""
+        placeholders = [g for g in self.games if PLACEHOLDER_NAME.match(g["name"])]
+        for game in placeholders:
+            self.games.remove(game)
+            try:
+                delete_cover(game["name"])
+            except OSError as e:
+                log.warning("Не удалось удалить обложку «%s»: %s", game["name"], e)
+        if placeholders:
+            log.info("Из списка игр убраны служебные приложения Steam без названия: %d (%s)", len(placeholders),
+                     ", ".join(str(g.get("appid") or g["name"]) for g in placeholders))
+        return len(placeholders)
 
     def _fix_escaped_names(self):
         """До 2.2 названия попадали в список с HTML-кодами: «&apos;» вместо апострофа. Чиним их вместе
@@ -127,5 +144,6 @@ class GameLibrary:
 # Имена из других частей core — в конце модуля: функции берут их только при вызове, а так части
 # могут ссылаться друг на друга
 from .covers import (
-    find_cover
+    delete_cover, find_cover
 )  # noqa: E402
+from .steam_library import PLACEHOLDER_NAME  # noqa: E402

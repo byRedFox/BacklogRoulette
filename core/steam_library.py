@@ -5,6 +5,7 @@
 import base64
 import json
 import os
+import re
 import time
 import requests
 
@@ -27,6 +28,7 @@ STEAM_FAMILY_GROUP_URL = "https://api.steampowered.com/IFamilyGroupsService/GetF
 STEAM_FAMILY_APPS_URL = "https://api.steampowered.com/IFamilyGroupsService/GetSharedLibraryApps/v1/"
 FAMILY_APP_TYPE_GAME = 1  # тип «игра» в ответе семейной библиотеки (программы, инструменты и видео — другие)
 LOG_APPIDS = 40  # сколько номеров приложений перечислять в логе в одной строке
+PLACEHOLDER_NAME = re.compile(r"\s*valvetestapp\s*\d*\s*$", re.IGNORECASE)  # служебное имя без названия
 
 
 def fetch_family_games(token, steam_id):
@@ -74,6 +76,14 @@ def family_games_from_apps(apps, steam_id):
         except (requests.RequestException, ValueError) as e:
             log.warning("Названия %d семейных игр не узнать: %s", len(unnamed), e)
     games = [g for g in games if g["name"]]
+    # «ValveTestApp<номер>» — служебное имя Steam у приложений без своего названия: старые сборки и
+    # мультиплеерные части игр, тестовые и закрытые версии (Dark Messiah Multiplayer, кампании Medal of Honor и
+    # т. п.). Семейная библиотека отдаёт их как игры, но в клиенте Steam их не видно — в список они не идут
+    placeholders = sorted(g["appid"] for g in games if PLACEHOLDER_NAME.match(g["name"]))
+    if placeholders:
+        games = [g for g in games if not PLACEHOLDER_NAME.match(g["name"])]
+        log.info("Семейная группа Steam: пропущено служебных приложений без названия (ValveTestApp…) %d: %s",
+                 len(placeholders), ", ".join(map(str, placeholders[:LOG_APPIDS])))
     log.info("Семейная группа Steam: игр доступно %d, недоступно (закрыто владельцем) %d, все типы в ответе: %s",
              len(games), excluded, kinds)
     return games
