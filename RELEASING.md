@@ -82,6 +82,15 @@ gh auth status
    на телефоне по кабелю: `adb install -r "$env:TEMP\br-apk\BacklogRoulette-android.apk"`. Если в Android-версии
    в этот раз ничего не менялось — шаг можно пропустить и выложить релиз только с exe.
 
+   Сборка запускается, только когда меняется код Android, а её файлы GitHub хранит ограниченное время. Если
+   `gh run download` отвечает «no valid artifacts found», а Android не менялся — взять тот же APK из прошлого
+   релиза и сверить с суммой, которую показывает GitHub (так было в 2.8.2):
+   ```powershell
+   gh release download vX.Y.(Z-1) -p BacklogRoulette-android.apk -D "$env:TEMP\br-apk"
+   gh release view vX.Y.(Z-1) --json assets --jq '.assets[] | .name + "  " + .digest'
+   Get-FileHash "$env:TEMP\br-apk\BacklogRoulette-android.apk" -Algorithm SHA256
+   ```
+
 7. **Релиз**
    ```powershell
    Get-FileHash dist\BacklogRoulette.exe -Algorithm SHA256
