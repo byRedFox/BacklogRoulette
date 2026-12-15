@@ -23,7 +23,7 @@ gh auth status
 
 ## Порядок выпуска (вместо X.Y.Z — номер версии)
 
-1. **Версия** — в `__version__` (`MySteamRandomApp.py`) и в `version_info.txt` (filevers, prodvers и строки версии). «Что нового» — в `README.md` (английский) и `README.ru.md` (русский): новый раздел вместо прежнего, ссылка «What's new» / «Что нового» в шапке — на него, прежний раздел — в «Историю версий» `README.ru.md` (под спойлер, сверху) и номер в строке «Version history» `README.md`. Оформление README и лендинг `docs/` не меняем.
+1. **Версия** — в `__version__` (`ui\_base.py`; с 2.8.2 `MySteamRandomApp.py` только запускает программу) и в `version_info.txt` (filevers, prodvers и строки версии). «Что нового» — в `README.md` (английский) и `README.ru.md` (русский): новый раздел вместо прежнего, ссылка «What's new» / «Что нового» в шапке — на него, прежний раздел — в «Историю версий» `README.ru.md` (под спойлер, сверху) и номер в строке «Version history» `README.md`. Оформление README и лендинг `docs/` не меняем.
 
 2. **Коммит и ветки**
    ```powershell
@@ -40,6 +40,14 @@ gh auth status
    ```
 
 3. **Сборка и проверка** — `build.bat`, exe появится в `dist\BacklogRoulette.exe`. Проверить в нём то, что менялось.
+   Exe берёт данные из своей папки, поэтому в `dist\` он откроется «чистым» (с окном подключения к Steam). Чтобы
+   проверить на своих играх, скопировать его к данным под другим именем и после проверки удалить:
+   ```powershell
+   Copy-Item dist\BacklogRoulette.exe .\BacklogRoulette-test.exe
+   .\BacklogRoulette-test.exe
+   # проверили, закрыли программу
+   Remove-Item .\BacklogRoulette-test.exe
+   ```
 
 4. **Тег** — на `master`:
    ```powershell

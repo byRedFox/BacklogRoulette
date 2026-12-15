@@ -20,7 +20,7 @@
   ·
   <a href="#quick-start">Quick start</a>
   ·
-  <a href="#whats-new-in-281">What's new</a>
+  <a href="#whats-new-in-282">What's new</a>
 </p>
 
 ![Backlog Roulette showing a reel of Steam game covers](docs/screenshots/roulette-banishers.png)
@@ -66,13 +66,10 @@ Make a collection from games in different sections and select **Spin this collec
 
 ![An open collection of games the player would like to revisit](docs/screenshots/collection.png)
 
-## What's new in 2.8.1
+## What's new in 2.8.2
 
-- Backlog Roulette no longer links Xbox games to the Microsoft Store on its own. Earlier it linked a game whose name matched exactly, and that replaced the description and artwork you had already set up. To link a game, select **Find in Microsoft Store** yourself.
-- When you link an Xbox game that's already linked to Steam to the Microsoft Store, the background and logo you picked stay in place.
-- Lists and tiles scroll more smoothly, and context menus open instantly.
-- Game pages open without a gray frame: recently viewed backgrounds and logos stay in memory.
-- Screenshots and Microsoft Store pages you've already opened load from the `cache` folder instead of being downloaded again. Large screenshots are scaled down to 1920 pixels, and the cache removes old files by itself.
+- Steam sync no longer adds placeholder apps named "ValveTestApp…" from your Steam Families library. These are old builds and multiplayer parts of games, and the Steam client doesn't show them. If they're already in your list, Backlog Roulette removes them and their covers the first time you start version 2.8.2.
+- The app's code is now split into smaller modules: the interface is in `ui/` and the logic is in `core/`. Nothing changes in how you use the app.
 
 ## Keys and settings
 
@@ -125,8 +122,9 @@ The build includes CTranslate2 and SentencePiece for local translation, which in
 
 | File | Purpose |
 | --- | --- |
-| `MySteamRandomApp.py` | User interface |
-| `core.py` | Game lists, covers, Steam, and settings logic |
+| `MySteamRandomApp.py` | Launcher that starts the app |
+| `ui/` | User interface: main window, pages, and dialogs |
+| `core/` | Game lists, covers, Steam, and settings logic |
 | `apptheme.mp3` | Background music |
 | `icon.ico`, `icon.png` | App icons |
 | `make_icon.py` | Icon generator. Run it with `python make_icon.py`. |
@@ -156,4 +154,4 @@ The build includes CTranslate2 and SentencePiece for local translation, which in
 
 ## Version history
 
-See [GitHub Releases](https://github.com/byRedFox/BacklogRoulette/releases) for release downloads and the [Russian changelog](README.ru.md#история-версий) for detailed notes on versions 2.0 through 2.8.0.
+See [GitHub Releases](https://github.com/byRedFox/BacklogRoulette/releases) for release downloads and the [Russian changelog](README.ru.md#история-версий) for detailed notes on versions 2.0 through 2.8.1.
