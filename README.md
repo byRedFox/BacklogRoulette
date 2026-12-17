@@ -20,7 +20,7 @@
   ·
   <a href="#quick-start">Quick start</a>
   ·
-  <a href="#whats-new-in-282">What's new</a>
+  <a href="#whats-new-in-290">What's new</a>
 </p>
 
 ![Backlog Roulette showing a reel of Steam game covers](docs/screenshots/roulette-banishers.png)
@@ -46,7 +46,7 @@
 - **Roulette.** Choose which games go on the reel or spin a custom collection. Filter Steam games by genre, release year, or review rating. The same game won't come up twice in a row. You can take a game off the reel and keep it in your catalog.
 - **Steam.** Import your whole library or selected collections. The importer skips hidden games. Sign in to the Steam store in the built-in browser to check which Steam Families games you can access. You can also add games through Steam Store search and open, launch, or install them through Steam.
 - **Native ports and disc games.** Add installed games individually or from a folder. Launch them, track playtime, and get notified when a port linked to GitHub has a new release.
-- **Emulators and Xbox.** Add game images individually or by folder, launch games in your chosen emulator, and pick a disc for multi-disc games. Add Xbox games manually, include them in the reel and collections, and mark Game Pass titles.
+- **Emulators and Xbox.** Add game images individually or by folder, launch games in your chosen emulator, and pick a disc for multi-disc games. Add Xbox games manually, include them in the reel and collections, mark Game Pass titles, and open their Microsoft Store page to buy them or install them on your console.
 - **Game pages.** Depending on the game and available data, see Russian-language descriptions, trailers, screenshots, ratings, player reviews, press reviews, achievements, and soundtracks. Artwork comes from Steam and SteamGridDB, and you can choose a custom cover.
 - **Notes and screenshots.** Keep general notes and session entries for each game and export them to Markdown. Capture screenshots in ports, disc games, and emulators with a keyboard shortcut or the Share button on an Xbox controller.
 - **Music player.** Play the built-in theme, your own music, or downloaded Steam soundtracks. Includes crossfade, shuffle, repeat, and a mini-player.
@@ -66,10 +66,13 @@ Make a collection from games in different sections and select **Spin this collec
 
 ![An open collection of games the player would like to revisit](docs/screenshots/collection.png)
 
-## What's new in 2.8.2
+## What's new in 2.9.0
 
-- Steam sync no longer adds placeholder apps named "ValveTestApp…" from your Steam Families library. These are old builds and multiplayer parts of games, and the Steam client doesn't show them. If they're already in your list, Backlog Roulette removes them and their covers the first time you start version 2.8.2.
-- The app's code is now split into smaller modules: the interface is in `ui/` and the logic is in `core/`. Nothing changes in how you use the app.
+- Dialogs now appear over frosted glass. The app behind them is blurred, and the dialog and its button bar are translucent in both light and dark themes.
+- Xbox games linked to the Microsoft Store have a store button on the game page and in the right-click menu. It reads **Install on Xbox** for games you own or play through Game Pass and **Buy in Microsoft Store** for the rest. The button opens the game's xbox.com page in your regular browser.
+- Mark an Xbox game as owned with the **Owned** checkbox when you add or edit it, or right-click it and select **Mark as owned**.
+- Right-click an Xbox game and use the **Microsoft Store** submenu to link it to a different store game or unlink it.
+- When a native port has a new release on GitHub, the Native Ports section shows **Updates available** with the same arrow icon as on the port's cover.
 
 ## Keys and settings
 
@@ -116,6 +119,7 @@ The build includes CTranslate2 and SentencePiece for local translation, which in
 - The translation model is downloaded on request over HTTPS from a fixed address. The app verifies the expected SHA-256 checksum and extracts only the model files.
 - For native ports and disc games, the app launches the selected executable from its game folder without arguments or a shell. Windows prompts for approval if a game needs administrator rights. The app records the executable's SHA-256 hash and asks before launching a changed file.
 - To check for port updates, the app reads public release information from GitHub. Download port updates manually. When looking for a project link inside an executable, it reads the file without running it. Logs show the executable filename only.
+- Microsoft Store pages open only in your regular browser. The app builds the address from the game's 12-character product ID. It doesn't sign in to your Microsoft account or check your purchases: you mark owned games yourself.
 - Disc game descriptions from Wikipedia are retrieved over HTTPS through its public API and displayed as plain text.
 
 ## Files
@@ -154,4 +158,4 @@ The build includes CTranslate2 and SentencePiece for local translation, which in
 
 ## Version history
 
-See [GitHub Releases](https://github.com/byRedFox/BacklogRoulette/releases) for release downloads and the [Russian changelog](README.ru.md#история-версий) for detailed notes on versions 2.0 through 2.8.1.
+See [GitHub Releases](https://github.com/byRedFox/BacklogRoulette/releases) for release downloads and the [Russian changelog](README.ru.md#история-версий) for detailed notes on versions 2.0 through 2.8.2.
