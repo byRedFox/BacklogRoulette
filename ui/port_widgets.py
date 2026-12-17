@@ -578,19 +578,35 @@ class PortTileDelegate(CoverTileDelegate):
             return
         rect = QRectF(option.rect)
         right = rect.x() + (rect.width() + self.COVER.width()) / 2
-        center = QPointF(right - 16, rect.y() + self.PAD + 16)
+        self.draw_update_badge(painter, QPointF(right - 16, rect.y() + self.PAD + 16), 12)
+
+    @staticmethod
+    def draw_update_badge(painter, center, radius):
+        """Кружок цвета темы с белой стрелкой вверх — «вышла новая версия»: на обложке и у надписи над списком."""
+        k = radius / 12
         painter.save()
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QPen(WHITE, 2))
+        painter.setPen(QPen(WHITE, 2 * k))
         painter.setBrush(themeColor())
-        painter.drawEllipse(center, 12, 12)
+        painter.drawEllipse(center, radius, radius)
         painter.setPen(Qt.NoPen)
         painter.setBrush(WHITE)
         x, y = center.x(), center.y()
-        painter.drawPolygon(QPolygonF([QPointF(x, y - 7), QPointF(x + 6, y), QPointF(x + 2.2, y),
-                                       QPointF(x + 2.2, y + 6), QPointF(x - 2.2, y + 6), QPointF(x - 2.2, y),
-                                       QPointF(x - 6, y)]))
+        painter.drawPolygon(QPolygonF([QPointF(x, y - 7 * k), QPointF(x + 6 * k, y), QPointF(x + 2.2 * k, y),
+                                       QPointF(x + 2.2 * k, y + 6 * k), QPointF(x - 2.2 * k, y + 6 * k),
+                                       QPointF(x - 2.2 * k, y), QPointF(x - 6 * k, y)]))
         painter.restore()
+
+    @classmethod
+    def update_badge_pixmap(cls, side, ratio=1.0):
+        """Тот же значок картинкой side×side точек — для надписи «Есть обновления»."""
+        pixmap = QPixmap(round(side * ratio), round(side * ratio))
+        pixmap.setDevicePixelRatio(ratio)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        cls.draw_update_badge(painter, QPointF(side / 2, side / 2), side / 2 - 1)
+        painter.end()
+        return pixmap
 
     def _paint_trophy(self, painter, option):
         """Пройденная игра: медаль с кубком на левом верхнем углу обложки, как трофей в PlayStation."""

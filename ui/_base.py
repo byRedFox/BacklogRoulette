@@ -295,7 +295,7 @@ try:
 except ImportError:
     QWebEngineView = None
 
-__version__ = "2.8.2"
+__version__ = "2.9.0"
 APP_NAME = "Backlog Roulette"
 APP_ID = "byRedFox.BacklogRoulette"  # для Windows: своя иконка и группа на панели задач
 AUTHOR = "Sergey Tsepa"

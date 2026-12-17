@@ -416,6 +416,92 @@ def hide_busy(window):
         busy.vanish()
 
 
+# --- Стекло под окнами поверх программы ----------------------------------------
+# Окна поверх программы (вопросы, «Изменить…», импорт, заметки, мастер Steam) раньше закрывали её сплошным
+# затемнением. Теперь под окном — то же матовое стекло, что под уведомлениями: размытый снимок программы и вуаль
+# цвета темы, а карточка окна полупрозрачная — сквозь неё чуть видно размытое. Снимок делается один раз, когда окно
+# открывается; щелчки и перетаскивание окна программы за стекло работают как раньше (стекло их не ловит).
+# Прозрачность подобрана на глаз (08.12.2026): в светлой теме белое на белёсом стекле почти не видно — там карточка
+# прозрачнее, чем в тёмной.
+DIALOG_CARD = {True: "rgba(38, 38, 43, 0.76)", False: "rgba(252, 252, 254, 0.64)"}  # тёмная тема / светлая
+# Полоса с кнопками лежит на той же карточке, поэтому у неё не свой фон, а лёгкая тень поверх стекла карточки:
+# сквозь неё видно то же размытое, а сама полоса чуть темнее — граница с текстом окна остаётся заметной
+DIALOG_BAR = {True: "rgba(0, 0, 0, 0.18)", False: "rgba(0, 0, 0, 0.04)"}
+
+
+class DialogGlass(QWidget):
+    """Размытый снимок программы под окном поверх неё — самый нижний слой этого окна."""
+
+    def __init__(self, dialog, snapshot):
+        super().__init__(dialog)
+        self.snapshot = snapshot
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)  # щелчки — затемнению под ним, как раньше
+        self.setGeometry(dialog.rect())
+        dialog.installEventFilter(self)  # окно программы поменяло размер — стекло тоже (снимок растянется)
+        self.lower()
+        self.show()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize:
+            self.setGeometry(obj.rect())
+        elif event.type() == QEvent.Show:
+            glass_button_bar(obj)  # полоса с кнопками появляется уже после основы окна — красим при показе
+        return False
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        if not self.snapshot.isNull():
+            painter.drawPixmap(self.rect(), self.snapshot)
+        painter.fillRect(self.rect(), FrostedGlass.TINT_DARK if isDarkTheme() else FrostedGlass.TINT_LIGHT)
+
+
+def glass_dialog(dialog):
+    """Окно поверх программы — на матовое стекло. Нечего снять (окно программы спрятано) — остаётся как было."""
+    host = dialog.parentWidget()
+    if host is None or not host.isVisible() or getattr(dialog, "_glass", None) is not None:
+        return
+    snapshot = frosted_snapshot(host)  # окно ещё не показано — в снимок не попадает
+    if snapshot.isNull():
+        return
+    dialog._glass = DialogGlass(dialog, snapshot)
+    mask = getattr(dialog, "windowMask", None)
+    if mask is not None:
+        mask.setStyleSheet("background: transparent")  # вместо сплошного затемнения — стекло под ним
+    card = getattr(dialog, "widget", None)
+    if card is not None:
+        card.setStyleSheet(card.styleSheet()
+                           + f"\n#centerWidget {{ background-color: {DIALOG_CARD[isDarkTheme()]}; }}")
+
+
+def glass_button_bar(dialog):
+    """Полоса с кнопками внизу окна — тоже стекло. Её цвет задаёт тема Fluent для самой полосы, поэтому правило
+    ставится прямо на неё (своё правило виджета главнее темы). Полосу окно создаёт после основы — отсюда вызов
+    при показе окна, а не сразу."""
+    bar = getattr(dialog, "buttonGroup", None)
+    if bar is None or getattr(bar, "_glass_tinted", False):
+        return
+    bar._glass_tinted = True
+    bar.setStyleSheet(bar.styleSheet() + f"\n#buttonGroup {{ background-color: {DIALOG_BAR[isDarkTheme()]}; }}")
+
+
+try:
+    from qfluentwidgets.components.dialog_box.mask_dialog_base import MaskDialogBase as _MaskDialogBase
+
+    _plain_mask_dialog_init = _MaskDialogBase.__init__
+
+    def _glass_mask_dialog_init(self, *args, **kwargs):
+        _plain_mask_dialog_init(self, *args, **kwargs)
+        try:
+            glass_dialog(self)
+        except Exception:  # стекло — украшение: не вышло — окно откроется с обычным затемнением
+            core.log.exception("Стекло под окном не получилось — оставляю обычное затемнение")
+
+    _MaskDialogBase.__init__ = _glass_mask_dialog_init
+except (ImportError, AttributeError):
+    pass
+
+
 def confirm(window, title, text, yes="Да", no="Отмена"):
     box = MessageBox(title, text, window)
     box.yesButton.setText(yes)

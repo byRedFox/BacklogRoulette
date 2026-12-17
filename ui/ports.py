@@ -8,8 +8,8 @@ import time
 from PySide6.QtCore import QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QFontMetrics, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QListView, QListWidget, QListWidgetItem, QStackedWidget,
-    QVBoxLayout, QWidget
+    QAbstractItemView, QFileDialog, QFrame, QHBoxLayout, QLabel, QListView, QListWidget, QListWidgetItem,
+    QStackedWidget, QVBoxLayout, QWidget
 )
 from qfluentwidgets import (
     Action, CaptionLabel, FluentIcon as FIF, ListWidget, PrimaryPushButton, PushButton, RoundMenu, SearchLineEdit,
@@ -174,7 +174,19 @@ class NativePortsPage(QWidget):
         list_layout.setContentsMargins(36, 20, 36, 28)
         list_layout.setSpacing(12)
         list_layout.addWidget(self.title)
-        list_layout.addWidget(self.count_label)
+        # Под заголовком: число игр, а если на GitHub вышли новые версии — тот же значок, что на обложке,
+        # и «Есть обновления» (сколько и как скачать — в подсказке)
+        self.update_icon = QLabel(self.list_view)
+        self.update_note = CaptionLabel("Есть обновления", self.list_view)
+        count_row = QHBoxLayout()
+        count_row.setContentsMargins(0, 0, 0, 0)
+        count_row.setSpacing(6)
+        count_row.addWidget(self.count_label)
+        count_row.addSpacing(10)
+        count_row.addWidget(self.update_icon)
+        count_row.addWidget(self.update_note)
+        count_row.addStretch(1)
+        list_layout.addLayout(count_row)
         list_layout.addWidget(self.search_box)
         list_layout.addWidget(self.views, 1)
         list_layout.addWidget(self.empty_box, 1)
@@ -305,9 +317,16 @@ class NativePortsPage(QWidget):
             text += f" · наиграно всего: {core.playtime_text(total)}"
         if completed:
             text += f" · пройдено: {completed}"
-        if updates:
-            text += f" · с новой версией на GitHub: {updates} — отмечены стрелкой"
         self.count_label.setText(text)
+        self.update_icon.setVisible(bool(updates))
+        self.update_note.setVisible(bool(updates))
+        if updates:  # значок — заново: цвет темы могли сменить
+            self.update_icon.setPixmap(PortTileDelegate.update_badge_pixmap(18, self.devicePixelRatioF()))
+            games = "игры" if updates % 10 == 1 and updates % 100 != 11 else "игр"  # «у 1 игры», «у 2 игр»
+            tip = (f"Новая версия на GitHub вышла у {updates} {games} — на их обложках такая же стрелка. "
+                   "Скачать — правый клик по игре → «Скачать обновление»")
+            self.update_icon.setToolTip(tip)
+            self.update_note.setToolTip(tip)
         self.views.setVisible(bool(ports))
         self.search_box.setVisible(bool(ports))
         self.empty_box.setVisible(not ports)
@@ -393,8 +412,31 @@ class NativePortsPage(QWidget):
                                "Убрать Game Pass" if port.get("game_pass") else "Отметить Game Pass", menu)
             game_pass.triggered.connect(lambda: self.toggle_game_pass(port))
             menu.addAction(game_pass)
-            # Ещё не связана с магазином Microsoft — найти; сменить ссылку потом — в «Изменить…»
-            if not port.get("ms_id"):
+            # Купленную игру не вернуть, поэтому в меню — только «Отметить купленной»; ошиблись — галочка «Куплена»
+            # в «Изменить…»
+            if not port.get("owned"):
+                owned = Action(FIF.ACCEPT, "Отметить купленной", menu)
+                owned.setToolTip("Кнопка магазина станет «Установить на Xbox» вместо «Купить в Microsoft Store»")
+                owned.triggered.connect(lambda: self.toggle_owned(port))
+                menu.addAction(owned)
+            # Как со Steam: не связана с магазином Microsoft — найти; связана — «Установить» или «Купить», а связать
+            # с другой игрой магазина или отвязать — в подменю «Магазин Microsoft», чтобы меню не разрасталось
+            if port.get("ms_id"):
+                text, icon, tip = self.ms_store_action(port)
+                ms_open = Action(icon, text, menu)
+                ms_open.setToolTip(tip)
+                ms_open.triggered.connect(lambda: self.open_ms_store(port))
+                menu.addAction(ms_open)
+                ms_menu = RoundMenu("Магазин Microsoft", menu)
+                ms_menu.setIcon(FIF.SHOPPING_CART)
+                ms_link = Action(FIF.SEARCH, "Связать с другой игрой…", ms_menu)
+                ms_link.triggered.connect(lambda: self.link_msstore(port))
+                ms_unlink = Action(FIF.CLOSE, "Отвязать", ms_menu)
+                ms_unlink.setToolTip("Описание — из Steam, если игра связана с ним, иначе из Википедии")
+                ms_unlink.triggered.connect(lambda: self.unlink_msstore(port))
+                ms_menu.addActions([ms_link, ms_unlink])
+                menu.addMenu(ms_menu)
+            else:
                 ms = Action(fluent_icon("SHOPPING_CART", FIF.SEARCH), "Найти в магазине Microsoft…", menu)
                 ms.triggered.connect(lambda: self.link_msstore(port))
                 menu.addAction(ms)
@@ -809,6 +851,78 @@ class NativePortsPage(QWidget):
         if self.page.port is port:
             self.page.show_port(port, keep_origin=True)
         notify("success", self.win, "Связано с магазином Microsoft", f"«{port['name']}» — {dialog.chosen['name']}.")
+
+    def unlink_msstore(self, port):
+        """Отвязать игру XBOX от магазина Microsoft — как «Отвязать от Steam». Описание и скриншоты — снова из Steam,
+        если игра связана с ним, иначе из Википедии. Сама программа игру с магазином больше не свяжет: ms_query
+        остаётся на нынешнем названии (по нему «уже искали»)."""
+        if not port or self.KIND != "xbox" or not port.get("ms_id"):
+            return
+        old_id, old_query = port.pop("ms_id"), port.get("ms_query")
+        port["ms_query"] = port["name"]
+        if not self.save():
+            port["ms_id"] = old_id
+            if old_query is None:
+                port.pop("ms_query", None)
+            else:
+                port["ms_query"] = old_query
+            return
+        core.log.info("«%s»: отвязана от магазина Microsoft (было %s)", port["name"], old_id)
+        self.win.portsChanged.emit()
+        if self.page.port is port:
+            self.page.show_port(port, keep_origin=True)
+        text = ("описание, скриншоты, трейлер и отзывы — из Steam." if port.get("appid") else
+                "описание — из Википедии. Связать снова — «Найти в магазине Microsoft».")
+        notify("success", self.win, "Игра отвязана от магазина Microsoft", f"«{port['name']}»: {text}")
+
+    @staticmethod
+    def ms_store_url(port):
+        """Страница игры XBOX в магазине на xbox.com — только по коду товара (12 букв и цифр). Кода нет или он
+        не такой — пустая строка: тогда и кнопки магазина Microsoft нет."""
+        ms_id = str((port or {}).get("ms_id") or "").upper()
+        return f"https://www.xbox.com/ru-RU/games/store/-/{ms_id}" if core.MS_ID_RE.fullmatch(ms_id) else ""
+
+    @staticmethod
+    def ms_store_action(port):
+        """Надпись, значок и подсказка кнопки магазина Microsoft — по отметке «Куплена» (поле owned): куплена или
+        из Game Pass — «Установить на Xbox», иначе — «Купить в Microsoft Store» (и у игр, добавленных до этой
+        отметки: купленные отмечаются один раз — правым кликом или в «Изменить…»). Программа сама покупки
+        не проверяет: для этого нужен вход в учётную запись Microsoft."""
+        port = port or {}
+        if port.get("owned") or port.get("game_pass"):
+            return ("Установить на Xbox", FIF.DOWNLOAD,
+                    "Страница игры на xbox.com — в вашем браузере. «Установить» там отправит игру на консоль, если вы "
+                    "вошли в учётную запись Microsoft")
+        return ("Купить в Microsoft Store", FIF.SHOPPING_CART,
+                "Страница игры на xbox.com — в вашем браузере. Уже куплена — правый клик по игре → «Отметить "
+                "купленной», и здесь будет «Установить на Xbox»")
+
+    def toggle_owned(self, port):
+        """Отметка «Куплена» из меню — как «Отметить Game Pass»: сразу меняет кнопку магазина."""
+        if not port or self.KIND != "xbox":
+            return
+        old = port.get("owned")
+        port["owned"] = not old
+        if not self.save():
+            if old is None:
+                port.pop("owned", None)
+            else:
+                port["owned"] = old
+            return
+        core.log.info("Игра XBOX «%s»: %s", port["name"], "отмечена купленной" if port["owned"] else "не куплена")
+        self.win.portsChanged.emit()
+        if self.page.port is port:
+            self.page.show_port(port, keep_origin=True)
+
+    def open_ms_store(self, port):
+        """Страница игры в магазине на xbox.com — купить или поставить на консоль, как «Установить» через Steam.
+        Только в обычном браузере: вход в учётную запись Microsoft — там, программа его не видит."""
+        url = self.ms_store_url(port)
+        if not url:
+            return
+        core.log.info("Игра XBOX «%s»: страница в магазине Microsoft (%s) — во внешнем браузере, кнопка «%s»",
+                      port["name"], url.rsplit("/", 1)[-1], self.ms_store_action(port)[0])
+        QDesktopServices.openUrl(QUrl(url))
 
     def check_updates(self, force=False, quiet=False, only=None):
         """Спросить GitHub о новых версиях. quiet — без уведомления «всё актуально» (при запуске программы)."""
