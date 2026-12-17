@@ -54,6 +54,13 @@ class XboxEditDialog(MessageBoxBase):
         self.game_pass_box.setChecked(bool(game.get("game_pass")))
         self.game_pass_box.setToolTip("На обложке появится зелёная рамка «GAME PASS»")
         self.viewLayout.addWidget(self.game_pass_box)
+        # Куплена — по ней кнопка магазина Microsoft: «Установить на Xbox» или «Купить в Microsoft Store»
+        self.owned_box = CheckBox("Куплена — есть на моём аккаунте Xbox", self)
+        self.owned_box.setChecked(bool(game.get("owned")))
+        self.owned_box.setToolTip("На странице игры будет «Установить на Xbox», без галочки — «Купить в Microsoft "
+                                  "Store» (если игра связана с магазином Microsoft). Сама программа покупки не "
+                                  "проверяет")
+        self.viewLayout.addWidget(self.owned_box)
         self.viewLayout.addWidget(plain_label(
             "Игры XBOX на ПК не запускаются: список — для рулетки, коллекций, заметок и отметки «Пройдена». "
             "Обложки, фоны и логотипы — из SteamGridDB по вашему названию. Описание и скриншоты — из магазина "
@@ -121,7 +128,7 @@ class XboxEditDialog(MessageBoxBase):
             self.status.show()
             return
         self.result_game = {"name": name, "game_pass": self.game_pass_box.isChecked(), "appid": self.appid,
-                            "ms_id": self.ms_id}
+                            "ms_id": self.ms_id, "owned": self.owned_box.isChecked()}
         self.accept()
 
 
@@ -200,12 +207,13 @@ class XboxGamesPage(NativePortsPage):
         extra = {"appid": result["appid"]} if result["appid"] else {}
         if result.get("ms_id"):
             extra.update(ms_id=result["ms_id"], ms_query=result["name"])
+        extra["owned"] = bool(result.get("owned"))
         port = self.lib.add(result["name"], "", "", game_pass=result["game_pass"], **extra)
         if not self.save():
             self.lib.remove(port)
             return
-        core.log.info("%s: добавлена «%s»%s%s%s", self.T["title"], port["name"],
-                      " (Game Pass)" if port["game_pass"] else "",
+        core.log.info("%s: добавлена «%s»%s%s%s%s", self.T["title"], port["name"],
+                      " (Game Pass)" if port["game_pass"] else "", ", куплена" if port["owned"] else ", не куплена",
                       f", магазин Microsoft {port['ms_id']}" if port.get("ms_id") else "",
                       f", связана со Steam ({port['appid']})" if port.get("appid") else "")
         self.win.portsChanged.emit()
@@ -227,6 +235,9 @@ class XboxGamesPage(NativePortsPage):
             self._move_cover(port["name"], name, port)
             port["name"] = name
         port["game_pass"] = result["game_pass"]
+        owned_changed = result["owned"] != bool(port.get("owned"))
+        if owned_changed:
+            port["owned"] = result["owned"]
         if result.get("ms_id") != port.get("ms_id"):
             if result.get("ms_id"):
                 port.update(ms_id=result["ms_id"], ms_query=port["name"])
@@ -238,8 +249,9 @@ class XboxGamesPage(NativePortsPage):
             port["appid"] = result["appid"]
         if not self.save():
             return
-        core.log.info("%s: «%s» изменена%s", self.T["title"], port["name"],
-                      f", связана со Steam ({port['appid']})" if relinked else "")
+        core.log.info("%s: «%s» изменена%s%s", self.T["title"], port["name"],
+                      f", связана со Steam ({port['appid']})" if relinked else "",
+                      (", куплена" if port["owned"] else ", не куплена") if owned_changed else "")
         if relinked and not port.get("ms_id"):
             self.win.covers.forget(port["name"])  # с номером в Steam найдутся и картинки Steam
         self.win.portsChanged.emit()

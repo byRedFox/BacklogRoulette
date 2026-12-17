@@ -107,6 +107,12 @@ class PortPage(QWidget):
         self.ms_button.setToolTip("Найдите игру в магазине Microsoft — здесь появятся её описание и скриншоты. "
                                   "Если игра есть и в Steam, лучше «Найти в Steam»: там ещё трейлеры, отзывы и оценки")
         self.ms_button.clicked.connect(lambda: self.ports_page.link_msstore(self.port))
+        # Игра XBOX, уже связанная с магазином: его страница на xbox.com — купить или поставить на консоль, как
+        # «Установить» через Steam. Только в обычном браузере (NativePortsPage.open_ms_store), адрес — из кода товара
+        self.ms_open_button = PushButton("Открыть в магазине Microsoft", self, FIF.SHOPPING_CART)
+        self.ms_open_button.setToolTip("Страница игры на xbox.com — в вашем браузере. Там её можно купить или "
+                                       "поставить на консоль Xbox, если вы вошли в учётную запись Microsoft")
+        self.ms_open_button.clicked.connect(lambda: self.ports_page.open_ms_store(self.port))
         # Игра для эмулятора: вместо проекта на GitHub — сайт эмулятора (только https, во внешнем браузере)
         self.site_button = PushButton("Сайт эмулятора", self, FIF.GLOBE)
         self.site_button.clicked.connect(self._open_site)
@@ -122,7 +128,8 @@ class PortPage(QWidget):
         buttons_box = QWidget(self)
         self.buttons = CenteredFlowLayout(buttons_box, spacing=12)
         for button in (self.play_button, self.update_button, self.updated_button, self.notes_button, self.repo_button,
-                       self.site_button, self.steam_button, self.ms_button, self.gamepass_button, self.folder_button,
+                       self.site_button, self.steam_button, self.ms_button, self.ms_open_button,
+                       self.gamepass_button, self.folder_button,
                        self.edit_button,
                        self.cover_button, self.spin_button, self.roulette_button, self.complete_button,
                        self.replay_button, self.collection_button, back_button):
@@ -488,9 +495,16 @@ class PortPage(QWidget):
             self.gamepass_button.setText("Убрать Game Pass" if port.get("game_pass") else "Отметить Game Pass")
             self.gamepass_button.setToolTip("Игра из подписки Game Pass — на обложке зелёная рамка «GAME PASS»")
         self.steam_button.setVisible(disc and not port.get("appid"))
-        # Найти в магазине Microsoft — пока игра с ним не связана; сменить ссылку потом — в «Изменить…»
+        # Найти в магазине Microsoft — пока игра с ним не связана; связана — «Открыть…», а связать с другой игрой
+        # или отвязать — правый клик по игре в списке, как со Steam
         self.ms_button.setVisible(kind == "xbox" and not port.get("ms_id"))
         self.ms_button.setText("Найти в магазине Microsoft")
+        self.ms_open_button.setVisible(kind == "xbox" and bool(self.ports_page.ms_store_url(port)))
+        if kind == "xbox":  # «Установить на Xbox» / «Купить в Microsoft Store» — по галочке «Куплена»
+            text, icon, tip = self.ports_page.ms_store_action(port)
+            self.ms_open_button.setText(text)
+            self.ms_open_button.setIcon(icon)
+            self.ms_open_button.setToolTip(tip)
         origin = self.origin
         self.collection_button.setVisible(origin is not None)
         if origin is not None:
